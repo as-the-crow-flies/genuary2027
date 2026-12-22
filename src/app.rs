@@ -129,7 +129,6 @@ struct State {
     /// While it plays: the number of the next sample for the speaker, and what to add for its
     /// number since the day began.
     playing: Option<(f64, f64)>,
-    clicks: u32,
     /// Show what Instagram's grid crops away (`O`).
     overlay: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -214,7 +213,6 @@ impl ApplicationHandler for App {
             busy: Default::default(),
             speaker,
             playing: None,
-            clicks: 0,
             overlay: false,
             window,
             surface,
@@ -281,6 +279,7 @@ impl State {
             KeyCode::Digit0 => {
                 self.index = 0;
                 self.frame.time = 0.0;
+                self.frame.clicks = 0;
                 self.playing = None;
             }
             KeyCode::KeyM => self.speaker.toggle(),
@@ -308,13 +307,12 @@ impl State {
     }
 
     fn press(&mut self, down: bool) {
-        self.clicks += (down && self.frame.down == 0) as u32;
+        self.frame.clicks += (down && self.frame.down == 0) as u32;
         self.frame.down = down as u32;
     }
 
     /// Keep `AHEAD` of sound ready.
     fn sing(&mut self) {
-        let clicks = std::mem::take(&mut self.clicks);
         if !self.scene.has_sound() || !self.speaker.on() || self.clock.paused {
             self.playing = None;
             return;
@@ -332,14 +330,12 @@ impl State {
         let count = (now + (AHEAD * rate).round() - next).clamp(0.0, MAX as f64);
         self.playing = Some((next + count, since));
         if count == 0.0 {
-            self.clicks = clicks;
             return;
         }
         let block = Listen {
             start: (next + since) as u32,
             count: count as u32,
-            clicks,
-            _pad: 0,
+            _pad: [0; 2],
         };
         let play = self.speaker.player();
         self.scene.listen(&self.gpu, &self.frame, block, move |samples| play(next, samples));
@@ -436,13 +432,10 @@ impl State {
             pointer: self.frame.pointer.map(|p| p * scale),
             ..self.frame
         };
-        match Scene::new(&self.gpu, &self.native.day, SIZE) {
-            Ok(scene) => {
-                let pixels = crate::record::Stills::new(&self.gpu).render(&self.gpu, &scene, frame, 1);
-                crate::record::save_still(path.as_ref(), &pixels);
-            }
-            Err(error) => log::error!("{error}"),
-        }
+        self.scene.resize(&self.gpu, SIZE);
+        let pixels = crate::record::Stills::new(&self.gpu).render(&self.gpu, &self.scene, frame, 1);
+        self.scene.resize(&self.gpu, self.frame.size.map(|side| side as u32));
+        crate::record::save_still(path.as_ref(), &pixels);
     }
 
     /// When a shader file changed, make the scene again. If that fails, log it and keep
@@ -460,7 +453,9 @@ impl State {
         let scene = Scene::new(&self.gpu, &self.native.day, size);
         match (scene, pollster::block_on(scope.pop())) {
             (Ok(scene), None) => {
+                // It remembers nothing yet: no click may look new to it.
                 self.scene = scene;
+                self.frame.clicks = 0;
                 log::info!("reloaded");
             }
             (Err(error), _) => log::error!("{error}"),

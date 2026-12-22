@@ -1,6 +1,8 @@
 //! A day: one shader, `days/07.wgsl`, that draws the artboard (with `shaders/render.wgsl`).
 
-use crate::gpu::{draw, Gpu, FORMAT};
+use std::cell::Cell;
+
+use crate::gpu::{compute, draw, Gpu, FORMAT};
 use crate::sound::{Listen, Sound};
 
 /// What changes every frame. Must match `Frame` in `shaders/frame.wgsl`.
@@ -14,7 +16,10 @@ pub struct Frame {
     pub time: f32,
     pub seed: u32,
     pub down: u32,
-    pub _pad: u32,
+    pub clicks: u32,
+    /// `Scene::draw` fills it in.
+    pub dt: f32,
+    pub _pad: [u32; 3],
 }
 
 impl Frame {
@@ -25,7 +30,9 @@ impl Frame {
             time: 0.0,
             seed,
             down: 0,
-            _pad: 0,
+            clicks: 0,
+            dt: 0.0,
+            _pad: [0; 3],
         }
     }
 }
@@ -38,14 +45,20 @@ pub fn days() -> impl Iterator<Item = &'static str> {
 }
 
 pub struct Scene {
+    update: wgpu::ComputePipeline,
+    update_group: wgpu::BindGroup,
+    /// The day's `SceneState`, and where `update_scene` leaves the next one.
+    state: wgpu::Buffer,
+    next_state: wgpu::Buffer,
+    /// `time` of the last picture.
+    last: Cell<f32>,
     first: wgpu::RenderPipeline,
     first_group: wgpu::BindGroup,
     second: wgpu::RenderPipeline,
-    /// With `between`.
+    /// With `painted`.
     second_group: wgpu::BindGroup,
-    /// What the first pass leaves for the second: the painted colour, and the shape (normal,
-    /// depth and id).
-    between: [wgpu::TextureView; 2],
+    /// What the first pass leaves for the second.
+    painted: wgpu::TextureView,
     frame: wgpu::Buffer,
     /// When the day has a `fn sound`.
     sound: Option<Sound>,
@@ -63,18 +76,32 @@ impl Scene {
             .ok_or("a day needs a line like `const LOOP: f32 = 8.0;`")?;
         let sounds = source.contains("\nfn sound(");
         let module = gpu.module(source);
-        let first = gpu.pipeline(&module, "first_pass", &[FORMAT; 2], None);
+        let update = gpu.compute(&module, "update_pass");
+        let first = gpu.pipeline(&module, "first_pass", &[FORMAT], None);
         let second = gpu.pipeline(&module, "second_pass", &[FORMAT], None);
         let frame = gpu.uniform(size_of::<Frame>());
-        let first_group = gpu.bind(&first.get_bind_group_layout(0), &[frame.as_entire_binding()]);
-        let (between, second_group) = between(gpu, &second, &frame, size);
-        let sound = sounds.then(|| Sound::new(gpu, &module, resources(&frame, &between)));
+        let painted = gpu.artboard(size);
+        let state = gpu.buffer(STATE, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let next_state = gpu.buffer(STATE, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let update_group = gpu.bind(
+            &update.get_bind_group_layout(0),
+            &[&frame, &state, &next_state].map(|buffer| buffer.as_entire_binding()),
+        );
+        let all = resources(&frame, &state, &painted);
+        let first_group = gpu.bind(&first.get_bind_group_layout(0), &all[..2]);
+        let second_group = gpu.bind(&second.get_bind_group_layout(0), &all);
+        let sound = sounds.then(|| Sound::new(gpu, &module, all));
         Ok(Self {
+            update,
+            update_group,
+            state,
+            next_state,
+            last: Cell::new(0.0),
             first,
             first_group,
             second,
             second_group,
-            between,
+            painted,
             frame,
             sound,
             seconds,
@@ -83,9 +110,11 @@ impl Scene {
 
     /// Draw at another size from now on.
     pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2]) {
-        (self.between, self.second_group) = between(gpu, &self.second, &self.frame, size);
+        self.painted = gpu.artboard(size);
+        let all = resources(&self.frame, &self.state, &self.painted);
+        self.second_group = gpu.bind(&self.second.get_bind_group_layout(0), &all);
         if let Some(sound) = &mut self.sound {
-            sound.rebind(gpu, resources(&self.frame, &self.between));
+            sound.rebind(gpu, all);
         }
     }
 
@@ -103,24 +132,26 @@ impl Scene {
     }
 
     pub fn draw(&self, gpu: &Gpu, frame: &Frame, target: &wgpu::TextureView) {
-        gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(frame));
+        let dt = (frame.time - self.last.replace(frame.time)).max(0.0);
+        gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&Frame { dt, ..*frame }));
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        draw(&mut encoder, &self.between.each_ref(), &self.first, &self.first_group, false);
+        if frame.time == 0.0 {
+            encoder.clear_buffer(&self.state, 0, None);
+        }
+        compute(&mut encoder, &self.update, &self.update_group);
+        encoder.copy_buffer_to_buffer(&self.next_state, 0, &self.state, 0, STATE);
+        draw(&mut encoder, &[&self.painted], &self.first, &self.first_group, false);
         draw(&mut encoder, &[target], &self.second, &self.second_group, false);
         gpu.queue.submit([encoder.finish()]);
     }
 }
 
-fn between(gpu: &Gpu, second: &wgpu::RenderPipeline, frame: &wgpu::Buffer, size: [u32; 2]) -> ([wgpu::TextureView; 2], wgpu::BindGroup) {
-    let views = [gpu.artboard(size), gpu.artboard(size)];
-    let group = gpu.bind(&second.get_bind_group_layout(0), &resources(frame, &views));
-    (views, group)
-}
+/// Room for the day's `SceneState`, in bytes.
+const STATE: u64 = 1 << 16;
 
-/// Bindings 0, 1 and 2, of the second pass and of the sound.
-fn resources<'a>(frame: &'a wgpu::Buffer, between: &'a [wgpu::TextureView; 2]) -> [wgpu::BindingResource<'a>; 3] {
-    let [colour, shape] = between.each_ref().map(wgpu::BindingResource::TextureView);
-    [frame.as_entire_binding(), colour, shape]
+/// Bindings 0, 1 and 2, of the second pass and of the sound; the first pass has only two.
+fn resources<'a>(frame: &'a wgpu::Buffer, state: &'a wgpu::Buffer, painted: &'a wgpu::TextureView) -> [wgpu::BindingResource<'a>; 3] {
+    [frame.as_entire_binding(), state.as_entire_binding(), wgpu::BindingResource::TextureView(painted)]
 }
 
 /// A shader (path from the crate root) with its `use` imports inlined. Natively it is read
@@ -144,3 +175,30 @@ pub fn shader(path: &str) -> Result<String, String> {
 
 // `SHADERS`: every root shader, with its imports inlined; written by build.rs.
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::SIZE;
+    use crate::record::Stills;
+
+    /// In the template: a click drops a ball there, it stays, and starting again takes it away.
+    #[test]
+    fn remembers_a_click() {
+        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let gpu = Gpu { device, queue };
+        let scene = Scene::new(&gpu, "00", SIZE).unwrap();
+        let stills = Stills::new(&gpu);
+        let frame = Frame { pointer: [540.0, 900.0], ..Frame::new(1, SIZE) };
+        // How red it is there, always at the same moment of the 8 seconds, as a light moves.
+        let red = |time, clicks| stills.render(&gpu, &scene, Frame { time, clicks, ..frame }, 1)[4 * (870 * 1080 + 540)] as i32;
+        let floor = red(0.0, 0);
+        assert!((red(8.0, 0) - floor).abs() < 5);
+        red(16.0, 1);
+        let ball = red(24.0, 1);
+        assert!(ball > floor + 20, "no ball: {floor}, then {ball}");
+        assert!((red(32.0, 1) - ball).abs() < 5, "it did not stay");
+        assert!((red(0.0, 0) - floor).abs() < 5, "it is still there");
+    }
+}

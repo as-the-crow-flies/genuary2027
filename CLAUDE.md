@@ -8,9 +8,9 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - **Tiny, elegant, simple** (from `~/Projects/grain` and `~/Projects/webgpu-workshop`).
   A day is WGSL only; the Rust side owns the window, time, the artboard and output. A helper
   goes into `shaders/` once a second day needs it.
-- **Only SDFs, shaded in closed form.** Sun, sky, emissive spheres and tubes, uniform
+- **Only SDFs, shaded in closed form.** Sun, sky, lights of any shape, uniform
   fog, glass, translucency (a cone and Kubelka-Munk). No sampling, no noise, no accumulation. The only
-  compute shader is the sound.
+  compute shaders are the sound and the day's `update_scene`.
 - **Lean dependencies, for the web.** wgpu 31 (WebGPU only on wasm: no wgpu-core, naga or
   WebGL there), winit 0.30, bytemuck, log, web-time, and the wasm glue; natively also cpal, for sound. No egui, no glam,
   no image crates: `ffmpeg` encodes. No new dependency without a clear need.
@@ -27,20 +27,33 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 ## Conventions
 
 - `shaders/render.wgsl` has the entry point and calls what a day defines: `LOOP`, `FOG`,
-  `LIGHTS`, `camera`, `sun`, `sky`, `light`, `scene`, `paint`, `ink`. It is only validated through a day.
+  `LIGHTS`, `SceneState`, `update_scene`, `camera`, `sun`, `sky`, `scene`, `lights`,
+  `paint`. It is only validated through a day.
 - `src/scene.rs` reads the line `const LOOP: f32 = 8.0;` as text, for the length of a recording.
 - The first line of a day, `// 07 · Title`, is its title in the gallery.
 - Anti-aliasing is in `second_pass` in `shaders/render.wgsl`: more rays where the first
   pass shows contrast. No jitter between frames (it shimmers) and no coverage from distances (it
   only knows outlines): both were tried.
-- `paint` sees all `Layers` of its own pixel, and runs for every ray; `ink` runs once per pixel
-  and sees its neighbours' colour, normal, depth and id. Only those are stored (16 bytes per
-  pixel), as phones are short of memory bandwidth: add to `Layers`, not to the textures.
+- `paint` gets the `Surface` itself, and runs for every ray. Nothing but its colour is stored, as
+  phones are short of memory bandwidth: no G-buffer, no look at neighbours (there was an `ink`, it went).
+- Nothing hidden in a day: states, `frame`, `pointed` and `picture` are arguments. The bindings behind them
+  (`frame_now`, `state_now`, `painted`) are for the kit only, through `scene_now`, `light_now` and `sky_now`.
+- `update_pass` writes `state_next`, which is copied to `state_now`, as `pointed` is found with the old one.
+  Every pass binds `state_now`, used or not (`_ = &state_now`).
+- An array in the state: in `scene`, write out `state.balls[0]`, `[1]`, ... A loop over it copies the whole
+  state at every step, and was 60% slower; written out it costs nothing. In an update a loop is fine.
+  Collect distances (`min`), not `Surface`s, and skip what is empty.
+- `union` is a reserved word in WGSL, so operations are `op_...`. Shapes are `sdf_...` and materials
+  `mat_...`, so a day can call its own things `box` or `glass`. Arguments: what stays comes first.
+- `scene` has no lights in it, so they cast no shadow; `seen` has both. A light is only its distance,
+  size and colour: measuring its shape was exact for tubes, and far too much code.
+- The gloss of a light goes by how far the mirrored ray misses it, not by the direction to it: that
+  jumps in the middle of a ring.
+- `lights` gives one light: an array of them all, at every step, is slower.
 - `natural` must keep giving the physical picture: compare day 00 before and after.
-- Dense patterns go in `ink`: in `paint` each dot is an edge that asks for more rays.
-- Sound: `sound_pass` makes samples one after the other, in one invocation. Keep its state in
-  `var<private>` and copy it to `kept` once per block: changing storage sample by sample gave wrong
-  results on Metal. Do things four at a time (`Strings`): loops over an array were 3 times slower.
+- Dense patterns are slow: each dot is an edge that asks for more rays.
+- `shaders/sound.wgsl` assumes nothing about what drives a sound: clicks, strings and scales are the
+  day's own. `sound_pass` works on a copy of `kept`: changing storage sample by sample goes wrong on Metal.
 - Only one picture is with the GPU at a time (`busy` in `src/app.rs`): sound waits behind them all.
   Test at 120 Hz: at 60 Hz it doesn't show.
 - A day has sound when a line starts with `fn sound(` (`src/scene.rs`, `web/build.sh`).

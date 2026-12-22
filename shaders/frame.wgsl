@@ -5,20 +5,23 @@ struct Frame {
     time: f32,       // seconds
     seed: u32,       // `N` picks a new one; `?seed=` on the web
     down: u32,       // 1 while the mouse button or a finger is down
+    clicks: u32,     // how often it went down
+    dt: f32,         // seconds since the last picture, for `update_scene`
 }
 
-@group(0) @binding(0) var<uniform> frame: Frame;
+// For the kit: a day's functions get it as `frame`.
+@group(0) @binding(0) var<uniform> frame_now: Frame;
 
 // Pixels to centred coordinates: y up, the short side from -1 to 1.
 fn centred(position: vec2f) -> vec2f {
-    return vec2f(1.0, -1.0) * (2.0 * position - frame.size) / min(frame.size.x, frame.size.y);
+    return vec2f(1.0, -1.0) * (2.0 * position - frame_now.size) / min(frame_now.size.x, frame_now.size.y);
 }
 
 // 0 to 1 over the day's LOOP, and as an angle: whole multiples of it loop seamlessly.
-fn phase() -> f32 {
-    return fract(frame.time / LOOP);
+fn phase(time: f32) -> f32 {
+    return fract(time / LOOP);
 }
 
-fn turn() -> f32 {
-    return 6.28318530718 * phase();
+fn turn(time: f32) -> f32 {
+    return 6.28318530718 * phase(time);
 }

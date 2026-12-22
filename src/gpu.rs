@@ -56,6 +56,17 @@ impl Gpu {
         })
     }
 
+    pub fn compute(&self, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
+        self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: None,
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    }
+
     /// `vs` from `shaders/fullscreen.wgsl` with the fragment shader `entry`. The bindings come
     /// from the shader.
     pub fn pipeline(
@@ -113,6 +124,14 @@ impl Gpu {
             entries: &entries,
         })
     }
+}
+
+/// Run one workgroup of `pipeline`.
+pub fn compute(encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup) {
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.dispatch_workgroups(1, 1, 1);
 }
 
 /// Run `pipeline` over all of `targets`, on black, or on what is there (`keep`).

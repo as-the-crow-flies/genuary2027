@@ -21,15 +21,9 @@ pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
     let stills = Stills::new(gpu);
     let mut video = Video::new(format!("out/{day}.mp4").as_ref(), FPS);
     let frames = (record.seconds.unwrap_or(scene.seconds) * FPS).round() as u32;
-    // Listen to a loop before it, without keeping that: what still rings at the end of the video
-    // is then there at the start too.
-    let before = (scene.seconds * FPS).round() as u32;
-    for index in 0..before {
-        hear(gpu, &scene, seed, index);
-    }
     for index in 0..frames {
         let time = index as f32 / FPS;
-        video.sound.extend(hear(gpu, &scene, seed, before + index));
+        video.sound.extend(hear(gpu, &scene, seed, index));
         let pixels = stills.render(gpu, &scene, Frame { time, ..Frame::new(seed, SIZE) }, record.blur.max(1));
         if index == frames / 2 {
             save_still(format!("web/posters/{day}.jpg").as_ref(), &pixels);
