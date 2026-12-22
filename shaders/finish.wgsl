@@ -45,7 +45,7 @@ fn hash(x: u32) -> u32 {
 fn screen(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let s = artboard_at(position.xy);
     if (s.a < 0.0) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+        return vec4f(1.0); // the wall around it
     }
     var colour = s.rgb;
     if (params.overlay == 1u) {

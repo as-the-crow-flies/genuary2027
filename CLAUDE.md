@@ -13,7 +13,7 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - **Lean dependencies, for the web.** wgpu 31 (WebGPU only on wasm: no wgpu-core, naga or
   WebGL there), winit 0.30, bytemuck, log, web-time, and the wasm glue. No egui, no glam,
   no image crates: `ffmpeg` encodes. No new dependency without a clear need.
-- **No UI.** Every knob is a constant in a shader; hot reload is the slider.
+- **No UI** for the art (the web page has a title and links beside it). Every knob is a constant in a shader; hot reload is the slider.
 - **One artboard.** 1080 × 1080 (`SIZE` in `src/gpu.rs`), `rgba16float`, linear colour.
   Screen, PNG and video are made from it by `shaders/finish.wgsl`.
 - **Time is seconds, not frames.** Live: `frame.time` adds the real time between display

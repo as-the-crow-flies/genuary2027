@@ -117,7 +117,9 @@ window, as H.264 for Instagram. `--blur 8` adds up 8 sub-frames per frame across
 ./web/build.sh && python3 -m http.server 8123 -d dist
 ```
 
-`/` is the gallery (newest first, with the posters), `/07/` is day 7. Pushing to `main`
+`/` is the gallery (newest first, with the posters), `/07/` is day 7: the picture on a white
+page, and beside it (below it on a phone) its title, a home icon to the gallery, and `<` and `>`
+to the days before and after. Pushing to `main`
 deploys to GitHub Pages (Settings → Pages → Source: GitHub Actions). WebGPU runs in Chrome,
 Edge, Safari on macOS and iOS 26+, and Chrome on Android 12+; elsewhere the page shows the
 poster. The wasm is about 160 KB gzipped.
@@ -125,7 +127,7 @@ poster. The wasm is about 160 KB gzipped.
 ## How it works
 
 - **The artboard.** A day draws into a fixed 1080 × 1080 `rgba16float` texture in linear
-  colour, which is letterboxed onto the screen, or turned into 8-bit sRGB with a dither (no
+  colour, which is shown with white around it, or turned into 8-bit sRGB with a dither (no
   banding after Instagram's compression) for stills and video. So the desktop, the phone and
   the video show the same picture.
 - **Speed.** Live, the artboard is at most as large as the screen shows it, and it shrinks until
