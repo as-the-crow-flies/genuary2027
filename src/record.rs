@@ -3,11 +3,13 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use crate::app::{Record, FPS};
 use crate::finish::{Finish, Out, Params, STILL_FORMAT};
 use crate::gpu::{Gpu, SIZE};
 use crate::scene::{Frame, Scene};
+use crate::sound::{Listen, RATE};
 
 /// With `--blur`, the sub-frames span this much of a frame (180°, as on a film camera).
 const SHUTTER: f32 = 0.5;
@@ -19,8 +21,15 @@ pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
     let stills = Stills::new(gpu);
     let mut video = Video::new(format!("out/{day}.mp4").as_ref(), FPS);
     let frames = (record.seconds.unwrap_or(scene.seconds) * FPS).round() as u32;
+    // Listen to a loop before it, without keeping that: what still rings at the end of the video
+    // is then there at the start too.
+    let before = (scene.seconds * FPS).round() as u32;
+    for index in 0..before {
+        hear(gpu, &scene, seed, index);
+    }
     for index in 0..frames {
         let time = index as f32 / FPS;
+        video.sound.extend(hear(gpu, &scene, seed, before + index));
         let pixels = stills.render(gpu, &scene, Frame { time, ..Frame::new(seed, SIZE) }, record.blur.max(1));
         if index == frames / 2 {
             save_still(format!("web/posters/{day}.jpg").as_ref(), &pixels);
@@ -28,6 +37,21 @@ pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
         video.push(&pixels);
     }
     video.finish();
+}
+
+/// The samples during frame `index`, waiting for the GPU. None for a day without sound.
+fn hear(gpu: &Gpu, scene: &Scene, seed: u32, index: u32) -> Vec<f32> {
+    let count = RATE / FPS as u32;
+    let block = Listen { start: index * count, count, ..Default::default() };
+    let frame = Frame { time: index as f32 / FPS, ..Frame::new(seed, SIZE) };
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let copy = heard.clone();
+    scene.listen(gpu, &frame, block, move |samples| copy.lock().unwrap().extend_from_slice(samples));
+    if scene.has_sound() {
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU lost");
+    }
+    let samples = std::mem::take(&mut *heard.lock().unwrap());
+    samples
 }
 
 /// Renders frames to 8 bits, and reads them back.
@@ -142,10 +166,12 @@ pub fn save_still(path: &Path, pixels: &[u8]) {
     }
 }
 
-/// An H.264 video, as Instagram wants it: yuv420p, `faststart`.
+/// An H.264 video, as Instagram wants it: yuv420p, `faststart`, and AAC sound.
 pub struct Video {
     child: Child,
     path: String,
+    /// Left, right, left, right... Added at the end.
+    pub sound: Vec<f32>,
 }
 
 impl Video {
@@ -158,7 +184,7 @@ impl Video {
             fps,
             &["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", &path],
         );
-        Self { child, path }
+        Self { child, path, sound: Vec::new() }
     }
 
     pub fn push(&mut self, pixels: &[u8]) {
@@ -167,8 +193,28 @@ impl Video {
 
     pub fn finish(mut self) {
         drop(self.child.stdin.take());
-        if self.child.wait().is_ok_and(|status| status.success()) {
+        if self.child.wait().is_ok_and(|status| status.success()) && (self.sound.is_empty() || self.add_sound().is_ok()) {
             log::info!("saved {}", self.path);
         }
+    }
+
+    /// Into the finished video, without encoding the picture again.
+    fn add_sound(&self) -> std::io::Result<()> {
+        let [raw, silent] = ["f32", "silent.mp4"].map(|end| Path::new(&self.path).with_extension(end));
+        std::fs::write(&raw, bytemuck::cast_slice(&self.sound))?;
+        std::fs::rename(&self.path, &silent)?;
+        let status = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "f32le", "-ar", &RATE.to_string(), "-ac", "2", "-i"])
+            .arg(&raw)
+            .arg("-i")
+            .arg(&silent)
+            .args(["-map", "1:v", "-map", "0:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", &self.path])
+            .status()?;
+        if !status.success() {
+            log::error!("ffmpeg could not add the sound: the video is in {}", silent.display());
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        std::fs::remove_file(raw)?;
+        std::fs::remove_file(silent)
     }
 }

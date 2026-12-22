@@ -71,7 +71,7 @@ impl Finish {
         gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let pipeline = &self.pipelines[out as usize];
         let group = gpu.bind(
-            pipeline,
+            &pipeline.get_bind_group_layout(0),
             &[
                 wgpu::BindingResource::TextureView(source),
                 wgpu::BindingResource::Sampler(&self.sampler),

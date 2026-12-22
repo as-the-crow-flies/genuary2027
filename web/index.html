@@ -20,7 +20,9 @@
         .picture { grid-column: 2; width: var(--side); height: var(--side); display: block; outline: none; touch-action: none; }
         #label { grid-column: 3; align-self: end; overflow-wrap: anywhere; }
         #label nav { display: flex; align-items: center; margin: 0.5rem 0 0 -0.75rem; }
-        #label nav a { padding: 0.6rem 0.75rem; }
+        #label nav a, #label nav button { padding: 0.6rem 0.75rem; }
+        button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+        [aria-pressed=true] .off, [aria-pressed=false] .on { display: none; }
         #label svg { display: block; width: 1.1rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
         #label nav a:not([href]) { opacity: 0.25; text-decoration: none; }
         #label p { font-size: 0.9rem; color: #666; }
@@ -56,6 +58,13 @@
                 </a>
                 <a id="previous" aria-label="Previous day">&lt;</a>
                 <a id="next" aria-label="Next day">&gt;</a>
+                <button id="sound" aria-label="Sound" title="Sound" aria-pressed="false" hidden>
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M1.5 6v4H4l3.5 3V3L4 6z" />
+                        <path class="on" d="M10 6a3 3 0 0 1 0 4M12 4a6 6 0 0 1 0 8" />
+                        <path class="off" d="m10.5 6 4 4m0-4-4 4" />
+                    </svg>
+                </button>
             </nav>
         </div>
     </main>
@@ -69,7 +78,7 @@
     </main>
     <pre id="message" hidden></pre>
     <script type="module">
-        // `days.json`: [{ "name": "07", "title": "..." }], written by web/build.sh.
+        // `days.json`: [{ "name": "07", "title": "...", "sound": true }], written by web/build.sh.
         const days = await (await fetch("days.json")).json();
         const params = new URLSearchParams(location.search);
         // /genuary2027/07/ or ?day=07 (or ?day=7).
@@ -114,6 +123,10 @@
                 $("message").hidden = false;
             }
             $("canvas").focus();
+            // Off until you ask for it: browsers want a click first.
+            document.addEventListener("sound", ({ detail: on }) => $("sound").setAttribute("aria-pressed", on));
+            $("sound").onclick = () => { wasm.toggle_sound(); $("canvas").focus(); };
+            $("sound").hidden = !days.find((day) => day.name === name)?.sound;
         }
     </script>
 </body>

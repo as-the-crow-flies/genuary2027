@@ -17,6 +17,7 @@ log = "0.4"
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = "0.18.2"
 env_logger = "0.11"
 naga = { version = "31", features = ["wgsl-in"] } # checks shaders when they are hot reloaded
 pollster = "0.4"

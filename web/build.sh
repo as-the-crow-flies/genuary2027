@@ -19,7 +19,8 @@ for file in days/*.wgsl; do
     mkdir -p "dist/$name"
     sed 's#<base href="./" />#<base href="../" />#' web/index.html > "dist/$name/index.html"
     title=$(head -n 1 "$file" | sed 's#^// *##; s/"/\\"/g')
-    json="$json{\"name\":\"$name\",\"title\":\"$title\"},"
+    grep -q "^fn sound(" "$file" && sound=true || sound=false
+    json="$json{\"name\":\"$name\",\"title\":\"$title\",\"sound\":$sound},"
 done
 echo "${json%,}]" > dist/days.json
 echo "dist/ is ready: python3 -m http.server 8123 -d dist"

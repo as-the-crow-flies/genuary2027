@@ -11,6 +11,9 @@ mod scene;
 #[allow(dead_code)] // `imports` is only used by build.rs
 #[path = "../build/shader.rs"]
 mod shader;
+mod sound;
+#[cfg(not(target_arch = "wasm32"))]
+mod speaker;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

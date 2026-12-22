@@ -71,6 +71,35 @@ fn ink(colour: vec3f, p: vec2f) -> vec3f {
 
 `shaders/paint.wgsl` has `natural`, `fogged`, `bands`, `halftone` and `outline`.
 
+## Sound
+
+`use sound;` and say what the next sample is, 48,000 times a second:
+
+```wgsl
+struct Memory { phase: f32, low: f32 } // whatever you need to remember, in `memory`
+
+fn sound() -> vec2f { // left and right, -1 to 1
+    if (every(0.5)) { pluck(scale(u32(2.0 * now()) % 8u), 0.3); }
+    if (clicked()) { pluck(880.0, 1.0); }
+    memory.phase = cycle(memory.phase, 110.0);
+    memory.low = lowpass(memory.low, saw(memory.phase), 400.0);
+    let x = 0.8 * plucked() + 0.1 * memory.low; // sounds at once: add them
+    return vec2f(echo(0u, x, 0.375, 0.3), echo(1u, x, 0.5, 0.3));
+}
+```
+
+- It runs on the GPU, in the day's shader, and reloads when you save. `frame.pointer`,
+  `colour_at` and `pixel_at` work here too, so the picture can make sound.
+- [`shaders/sound.wgsl`](shaders/sound.wgsl) has `now`, `every`, `clicked`; `cycle`, `sine`, `saw`,
+  `hiss`, `scale`; `lowpass`, `echo` (4 lines); `pluck` and `plucked` (8 strings at once).
+- For a video that loops, repeat after `LOOP`: a tune of 8 seconds, a hum of a whole number of
+  waves. What still rings at the end is there at the start.
+- Natively it plays at once. On the web it is off until you press the icon: browsers want that.
+- A click is heard after about 80 ms (`AHEAD` in `src/app.rs`), and what the speaker adds:
+  bluetooth is often 200 ms. The picture waits for the sound, so they stay together.
+- The template's sound takes 3 to 4% of the GPU of an M3 Pro. `cargo test -r -- --ignored
+  --nocapture cost` measures it.
+
 ## Light
 
 Light is in closed form: no noise.
@@ -102,13 +131,14 @@ are within about 0.06 (of 1) of a random walk of light, thin sheets within about
 |-----|--------------|
 | Space | Pause; `.` steps one frame |
 | `0` | Start again |
+| `M` | Sound on or off |
 | `N` | New seed (shown in the title; on the web it goes in the address, `?seed=`) |
 | `S` | Save a PNG of the artboard at full size in `out/` (native) |
 | `O` | Dim what Instagram's 3:4 profile grid crops away |
 | Mouse, finger | `frame.pointer`, and `frame.down` while pressed |
 
 `--record [seconds]` records one loop (`const LOOP`) at exactly 60 fps, without a
-window, as H.264 for Instagram. `--blur 8` adds up 8 sub-frames per frame across a 180° shutter: motion blur.
+window, as H.264 (with AAC sound) for Instagram. `--blur 8` adds up 8 sub-frames per frame across a 180° shutter: motion blur.
 `--seed N` picks the variant. Needs `ffmpeg` (`brew install ffmpeg`).
 
 ## Web
@@ -118,11 +148,11 @@ window, as H.264 for Instagram. `--blur 8` adds up 8 sub-frames per frame across
 ```
 
 `/` is the gallery (newest first, with the posters), `/07/` is day 7: the picture on a white
-page, and beside it (below it on a phone) its title, a home icon to the gallery, and `<` and `>`
-to the days before and after. Pushing to `main`
+page, and beside it (below it on a phone) its title, a home icon to the gallery, `<` and `>` to the days
+before and after, and an icon for the sound. Pushing to `main`
 deploys to GitHub Pages (Settings → Pages → Source: GitHub Actions). WebGPU runs in Chrome,
 Edge, Safari on macOS and iOS 26+, and Chrome on Android 12+; elsewhere the page shows the
-poster. The wasm is about 160 KB gzipped.
+poster. The wasm is about 180 KB gzipped.
 
 ## How it works
 
@@ -150,10 +180,13 @@ poster. The wasm is about 160 KB gzipped.
 | `days/` | The days; `00.wgsl` is the template |
 | `shaders/render.wgsl` | March, materials, glass, lights, shadows, fog |
 | `shaders/paint.wgsl` | For `paint` and `ink`: natural, toon, halftone, outlines |
+| `shaders/sound.wgsl` | Sound: tones, strings, filters, echo |
 | `shaders/sdf.wgsl` | Shapes, `rotate`, `repeat` |
 | `shaders/` | Also `frame`, `colour`, and `hash` and `noise` to `use` when needed |
 | `src/scene.rs` | A day's pipeline, `Frame`, loading shaders |
 | `src/app.rs`, `src/clock.rs` | Window, input, the frame loop, hot reload, live resolution |
 | `src/finish.rs`, `shaders/finish.wgsl` | Artboard → screen, PNG, video, motion blur |
 | `src/gpu.rs`, `src/record.rs` | wgpu helpers; recording without a window, `ffmpeg` |
-| `src/web.rs`, `web/` | The web entry point, the page, the gallery, `build.sh` |
+| `src/sound.rs` | Makes the samples on the GPU |
+| `src/speaker.rs`, `src/web/speaker.js` | Play them: with `cpal`, or an audio worklet |
+| `src/web/`, `web/` | The web entry point, the page, the gallery, `build.sh` |

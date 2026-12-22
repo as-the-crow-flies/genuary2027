@@ -1,5 +1,4 @@
-//! The GPU, and the one thing this project does with it: run a fragment shader over all of
-//! a texture.
+//! The GPU, and mostly one thing to do with it: run a fragment shader over all of a texture.
 
 /// The artboard, in pixels, in stills and video. Live it may be smaller (`Pace`).
 pub const SIZE: [u32; 2] = [1080, 1080];
@@ -38,10 +37,14 @@ impl Gpu {
     }
 
     pub fn uniform(&self, size: usize) -> wgpu::Buffer {
+        self.buffer(size as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
+    }
+
+    pub fn buffer(&self, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: size as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            size,
+            usage,
             mapped_at_creation: false,
         })
     }
@@ -95,8 +98,8 @@ impl Gpu {
         })
     }
 
-    /// The resources for bindings 0, 1, ... of `pipeline`: all that its shader uses.
-    pub fn bind(&self, pipeline: &wgpu::RenderPipeline, resources: &[wgpu::BindingResource]) -> wgpu::BindGroup {
+    /// The resources for bindings 0, 1, ... of a pipeline: all that its shader uses.
+    pub fn bind(&self, layout: &wgpu::BindGroupLayout, resources: &[wgpu::BindingResource]) -> wgpu::BindGroup {
         let entries: Vec<_> = (0..)
             .zip(resources)
             .map(|(binding, resource)| wgpu::BindGroupEntry {
@@ -106,7 +109,7 @@ impl Gpu {
             .collect();
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pipeline.get_bind_group_layout(0),
+            layout,
             entries: &entries,
         })
     }

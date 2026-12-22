@@ -1,5 +1,6 @@
 //! The window, the input and the frame loop.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use winit::application::ApplicationHandler;
@@ -12,9 +13,18 @@ use crate::clock::{Clock, Pace};
 use crate::finish::{letterbox, Finish, Out, Params};
 use crate::gpu::{Gpu, SIZE};
 use crate::scene::{Frame, Scene};
+use crate::sound::{Listen, MAX, RATE};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::speaker::Speaker;
+#[cfg(target_arch = "wasm32")]
+use crate::web::Speaker;
 
 /// Of a recording. Live, every display refresh is a frame.
 pub const FPS: f32 = 60.0;
+
+/// How much sound is made ahead, in seconds. A click is heard this much later (and what the
+/// output adds); when the GPU stalls for longer, the sound has a gap.
+const AHEAD: f64 = 0.08;
 
 /// How to run a day.
 #[derive(Clone, Debug)]
@@ -113,6 +123,13 @@ struct State {
     index: u32,
     clock: Clock,
     pace: Pace,
+    /// The GPU is at work on a picture. Only one at a time: the sound would wait behind them all.
+    busy: Arc<AtomicBool>,
+    speaker: Speaker,
+    /// While it plays: the number of the next sample for the speaker, and what to add for its
+    /// number since the day began.
+    playing: Option<(f64, f64)>,
+    clicks: u32,
     /// Show what Instagram's grid crops away (`O`).
     overlay: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -178,6 +195,14 @@ impl ApplicationHandler for App {
             watch: watch(),
         };
 
+        #[allow(unused_mut)]
+        let mut speaker = Speaker::default();
+        // A browser wants a click first.
+        #[cfg(not(target_arch = "wasm32"))]
+        if scene.has_sound() {
+            speaker.toggle();
+        }
+
         window.request_redraw();
         self.state = Some(State {
             artboard: gpu.artboard(size),
@@ -186,6 +211,10 @@ impl ApplicationHandler for App {
             index: 0,
             clock: Clock::new(FPS),
             pace,
+            busy: Default::default(),
+            speaker,
+            playing: None,
+            clicks: 0,
             overlay: false,
             window,
             surface,
@@ -216,10 +245,10 @@ impl ApplicationHandler for App {
                 state: button,
                 button: MouseButton::Left,
                 ..
-            } => state.frame.down = (button == ElementState::Pressed) as u32,
+            } => state.press(button == ElementState::Pressed),
             WindowEvent::Touch(touch) => {
                 state.point(touch.location);
-                state.frame.down = matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved) as u32;
+                state.press(matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved));
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -232,8 +261,7 @@ impl ApplicationHandler for App {
                 ..
             } => state.key(key, event_loop),
             WindowEvent::RedrawRequested => {
-                state.live();
-                if state.present() {
+                if !state.live() || state.present() {
                     state.window.request_redraw();
                 }
             }
@@ -250,7 +278,12 @@ impl State {
                 self.clock.paused = true;
                 self.clock.step = true;
             }
-            KeyCode::Digit0 => self.index = 0,
+            KeyCode::Digit0 => {
+                self.index = 0;
+                self.frame.time = 0.0;
+                self.playing = None;
+            }
+            KeyCode::KeyM => self.speaker.toggle(),
             KeyCode::KeyN => {
                 self.frame.seed = self.frame.seed.wrapping_mul(747796405).wrapping_add(2891336453) >> 12;
                 #[cfg(target_arch = "wasm32")]
@@ -274,15 +307,67 @@ impl State {
         ];
     }
 
-    /// Draw the next frame, as much later as the last refresh took, unless paused.
-    fn live(&mut self) {
+    fn press(&mut self, down: bool) {
+        self.clicks += (down && self.frame.down == 0) as u32;
+        self.frame.down = down as u32;
+    }
+
+    /// Keep `AHEAD` of sound ready.
+    fn sing(&mut self) {
+        let clicks = std::mem::take(&mut self.clicks);
+        if !self.scene.has_sound() || !self.speaker.on() || self.clock.paused {
+            self.playing = None;
+            return;
+        }
+        let now = self.speaker.now().ceil();
+        let rate = RATE as f64;
+        let (next, since) = match self.playing {
+            Some((next, since)) if next >= now => (next, since),
+            // From the start, or after a gap: go on where the picture is.
+            _ => {
+                let next = now + (0.5 * AHEAD * rate).round();
+                (next, (self.frame.time as f64 * rate).round() - next)
+            }
+        };
+        let count = (now + (AHEAD * rate).round() - next).clamp(0.0, MAX as f64);
+        self.playing = Some((next + count, since));
+        if count == 0.0 {
+            self.clicks = clicks;
+            return;
+        }
+        let block = Listen {
+            start: (next + since) as u32,
+            count: count as u32,
+            clicks,
+            _pad: 0,
+        };
+        let play = self.speaker.player();
+        self.scene.listen(&self.gpu, &self.frame, block, move |samples| play(next, samples));
+    }
+
+    /// Draw the next frame, as much later as the last one took, unless paused. Returns whether
+    /// there is something to show: not while the GPU is still at work on the last.
+    fn live(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         self.hot_reload();
-        let Some(dt) = self.clock.tick() else {
-            return;
+        self.gpu.device.poll(wgpu::PollType::Poll).ok();
+        self.sing();
+        if self.busy.load(Ordering::Relaxed) {
+            // Nothing waits for the screen now. A browser does that by itself.
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            return false;
+        }
+        let Some(mut dt) = self.clock.tick() else {
+            return true;
         };
         self.pace.frame(dt);
         self.fit();
+        if let Some((_, since)) = self.playing {
+            // Drift towards what is heard now, too little to see.
+            let heard = (self.speaker.now() - self.speaker.delay() + since) / RATE as f64;
+            dt += (0.05 * (heard - self.frame.time as f64 - dt as f64) as f32).clamp(-0.2 * dt, 0.2 * dt);
+        }
         self.frame.time = if self.index == 0 { 0.0 } else { self.frame.time + dt };
         self.scene.draw(&self.gpu, &self.frame, &self.artboard);
         self.index += 1;
@@ -294,6 +379,7 @@ impl State {
             self.window
                 .set_title(&format!("genuary {} · {time:.1} s · {ms:.0} ms · seed {seed}", self.native.day));
         }
+        true
     }
 
     /// Draw as many pixels as the window shows and the device can manage.
@@ -331,6 +417,9 @@ impl State {
             ..Default::default()
         };
         self.finish.draw(&self.gpu, Out::Screen, &self.artboard, &view, params);
+        self.busy.store(true, Ordering::Relaxed);
+        let busy = self.busy.clone();
+        self.gpu.queue.on_submitted_work_done(move || busy.store(false, Ordering::Relaxed));
         self.window.pre_present_notify();
         self.gpu.queue.present(texture);
         true

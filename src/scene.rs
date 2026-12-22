@@ -1,6 +1,7 @@
 //! A day: one shader, `days/07.wgsl`, that draws the artboard (with `shaders/render.wgsl`).
 
 use crate::gpu::{draw, Gpu, FORMAT};
+use crate::sound::{Listen, Sound};
 
 /// What changes every frame. Must match `Frame` in `shaders/frame.wgsl`.
 #[repr(C)]
@@ -46,6 +47,8 @@ pub struct Scene {
     /// depth and id).
     between: [wgpu::TextureView; 2],
     frame: wgpu::Buffer,
+    /// When the day has a `fn sound`.
+    sound: Option<Sound>,
     /// `const LOOP` in the shader: how long a recording is.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub seconds: f32,
@@ -58,12 +61,14 @@ impl Scene {
             .lines()
             .find_map(|line| line.strip_prefix("const LOOP: f32 = ")?.split(';').next()?.parse().ok())
             .ok_or("a day needs a line like `const LOOP: f32 = 8.0;`")?;
+        let sounds = source.contains("\nfn sound(");
         let module = gpu.module(source);
         let first = gpu.pipeline(&module, "first_pass", &[FORMAT; 2], None);
         let second = gpu.pipeline(&module, "second_pass", &[FORMAT], None);
         let frame = gpu.uniform(size_of::<Frame>());
-        let first_group = gpu.bind(&first, &[frame.as_entire_binding()]);
+        let first_group = gpu.bind(&first.get_bind_group_layout(0), &[frame.as_entire_binding()]);
         let (between, second_group) = between(gpu, &second, &frame, size);
+        let sound = sounds.then(|| Sound::new(gpu, &module, resources(&frame, &between)));
         Ok(Self {
             first,
             first_group,
@@ -71,6 +76,7 @@ impl Scene {
             second_group,
             between,
             frame,
+            sound,
             seconds,
         })
     }
@@ -78,6 +84,22 @@ impl Scene {
     /// Draw at another size from now on.
     pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2]) {
         (self.between, self.second_group) = between(gpu, &self.second, &self.frame, size);
+        if let Some(sound) = &mut self.sound {
+            sound.rebind(gpu, resources(&self.frame, &self.between));
+        }
+    }
+
+    pub fn has_sound(&self) -> bool {
+        self.sound.is_some()
+    }
+
+    /// Make the samples of `block`, and hand them to `then` when they are here. The day's sound can
+    /// look at the last picture.
+    pub fn listen(&self, gpu: &Gpu, frame: &Frame, block: Listen, then: impl FnOnce(&[f32]) + wgpu::WasmNotSend + 'static) {
+        if let Some(sound) = &self.sound {
+            gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(frame));
+            sound.make(gpu, block, then);
+        }
     }
 
     pub fn draw(&self, gpu: &Gpu, frame: &Frame, target: &wgpu::TextureView) {
@@ -91,9 +113,14 @@ impl Scene {
 
 fn between(gpu: &Gpu, second: &wgpu::RenderPipeline, frame: &wgpu::Buffer, size: [u32; 2]) -> ([wgpu::TextureView; 2], wgpu::BindGroup) {
     let views = [gpu.artboard(size), gpu.artboard(size)];
-    let [colour, shape] = views.each_ref().map(wgpu::BindingResource::TextureView);
-    let group = gpu.bind(second, &[frame.as_entire_binding(), colour, shape]);
+    let group = gpu.bind(&second.get_bind_group_layout(0), &resources(frame, &views));
     (views, group)
+}
+
+/// Bindings 0, 1 and 2, of the second pass and of the sound.
+fn resources<'a>(frame: &'a wgpu::Buffer, between: &'a [wgpu::TextureView; 2]) -> [wgpu::BindingResource<'a>; 3] {
+    let [colour, shape] = between.each_ref().map(wgpu::BindingResource::TextureView);
+    [frame.as_entire_binding(), colour, shape]
 }
 
 /// A shader (path from the crate root) with its `use` imports inlined. Natively it is read

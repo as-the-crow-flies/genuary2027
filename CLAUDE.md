@@ -9,9 +9,10 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   A day is WGSL only; the Rust side owns the window, time, the artboard and output. A helper
   goes into `shaders/` once a second day needs it.
 - **Only SDFs, shaded in closed form.** Sun, sky, emissive spheres and tubes, uniform
-  fog, glass, translucency (a cone and Kubelka-Munk). No sampling, no noise, no accumulation, no compute.
+  fog, glass, translucency (a cone and Kubelka-Munk). No sampling, no noise, no accumulation. The only
+  compute shader is the sound.
 - **Lean dependencies, for the web.** wgpu 31 (WebGPU only on wasm: no wgpu-core, naga or
-  WebGL there), winit 0.30, bytemuck, log, web-time, and the wasm glue. No egui, no glam,
+  WebGL there), winit 0.30, bytemuck, log, web-time, and the wasm glue; natively also cpal, for sound. No egui, no glam,
   no image crates: `ffmpeg` encodes. No new dependency without a clear need.
 - **No UI** for the art (the web page has a title and links beside it). Every knob is a constant in a shader; hot reload is the slider.
 - **One artboard.** 1080 × 1080 (`SIZE` in `src/gpu.rs`), `rgba16float`, linear colour.
@@ -37,6 +38,13 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   pixel), as phones are short of memory bandwidth: add to `Layers`, not to the textures.
 - `natural` must keep giving the physical picture: compare day 00 before and after.
 - Dense patterns go in `ink`: in `paint` each dot is an edge that asks for more rays.
+- Sound: `sound_pass` makes samples one after the other, in one invocation. Keep its state in
+  `var<private>` and copy it to `kept` once per block: changing storage sample by sample gave wrong
+  results on Metal. Do things four at a time (`Strings`): loops over an array were 3 times slower.
+- Only one picture is with the GPU at a time (`busy` in `src/app.rs`): sound waits behind them all.
+  Test at 120 Hz: at 60 Hz it doesn't show.
+- A day has sound when a line starts with `fn sound(` (`src/scene.rs`, `web/build.sh`).
+- `src/speaker.rs` and `src/web/speaker.js` must do the same.
 - `BROAD` and `LEAK` were fitted to a random walk in balls and sheets; don't tune them by eye.
 - `Frame` in `src/scene.rs` and `shaders/frame.wgsl` must match.
 - Pipelines use layouts from the shader (`layout: None`): a bind group lists exactly the

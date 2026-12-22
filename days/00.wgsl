@@ -1,5 +1,6 @@
 // 00 · template
 use render;
+use sound;
 
 const LOOP: f32 = 8.0;
 const FOG: f32 = 0.05;
@@ -48,4 +49,27 @@ fn scene(p: vec3f) -> Surface {
     let gold = surface(sphere(p - vec3f(1.55, 0.5, -0.6), 0.5), vec3f(1.0, 0.71, 0.29), 0.2, 1.0);
     let drop = glass(sphere(p - vec3f(-0.75, 0.38, 1.6), 0.38), vec3f(0.8, 0.95, 0.9), 0.8, 1.5);
     return join(join(floor, drop), join(melt(block, blob, 0.25), gold));
+}
+
+struct Memory {
+    hum: f32,
+}
+
+fn sound() -> vec2f {
+    // A tune, two strings a second: 16 in a loop.
+    // if (every(0.5)) {
+    //     let tune = array<u32, 16>(5, 7, 9, 12, 10, 7, 9, 5, 3, 7, 8, 10, 7, 5, 4, 2);
+    //     pluck(scale(tune[u32(round(2.0 * now())) % 16u]), 0.2);
+    // }
+    // A string where you click: the lighter the picture there, the higher.
+    if (clicked()) {
+        let p = on_paper(frame.pointer);
+        let light = sqrt(brightness(colour_at(p)));
+        pluck(scale(u32(15.0 * pow(saturate(1.25 * light - 0.2), 0.6))), 1.0 - saturate(p.y / 1080.0));
+    }
+    // A hum that comes and goes with the ball of light.
+    memory.hum = cycle(memory.hum, 110.0);
+    let near = 0.5 + 0.5 * sin(6.28318530718 * fract(now() / LOOP));
+    let x = 0.8 * plucked() + 0.12 * near * sine(memory.hum);
+    return vec2f(echo(0u, x, 0.375, 0.3), echo(1u, x, 0.5, 0.3));
 }
