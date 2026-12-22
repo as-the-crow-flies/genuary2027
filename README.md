@@ -37,7 +37,39 @@ fn scene(p: vec3f) -> Surface { // distance, colour, roughness, metal
     let floor = surface(p.y, vec3f(0.4), 0.5, 0.0);
     return join(floor, surface(sphere(p - vec3f(0.0, 0.7, 0.0), 0.7), vec3f(1.0, 0.7, 0.3), 0.2, 1.0));
 }
+
+fn paint(g: Layers, p: vec2f) -> vec3f { return natural(g); }
+fn ink(colour: vec3f, p: vec2f) -> vec3f { return colour; }
 ```
+
+## Paint and ink
+
+How the picture looks in the end is up to the day, in two steps:
+
+```wgsl
+// Toon: flat steps of light.
+fn paint(g: Layers, p: vec2f) -> vec3f {
+    return tonemap(fogged(g.albedo * bands(g.light, 4.0) + g.gloss, g));
+}
+
+// Lines around things.
+fn ink(colour: vec3f, p: vec2f) -> vec3f {
+    return mix(colour, vec3f(0.01), outline(p, 4.0));
+}
+```
+
+- **`paint`** turns the layers of one pixel into its colour. `Layers` in `shaders/render.wgsl`
+  lists them: position, normal, depth, id, albedo, light, shadow, gloss, fog and more. They aren't
+  stored, so there can be as many as you like. What it draws gets anti-aliased.
+- **`ink`** gets the anti-aliased colour, and can look around: `colour_at(p)` for the colour of
+  any pixel (not anti-aliased yet), `pixel_at(p)` for its normal, depth and id. Only these are stored. What it draws
+  isn't anti-aliased, so give it soft edges, as `outline` and `halftone` have.
+- **`tag(surface, 1.0)`** in `scene` gives a thing an id, to paint or outline it by. The rest is
+  0, the lights and the sky are -1.
+- **`p`** is in pixels of a 1080 wide picture, also when the live one is smaller.
+- **Glass** has its own normal, depth and id; what is behind it is in `gloss`.
+
+`shaders/paint.wgsl` has `natural`, `fogged`, `bands`, `halftone` and `outline`.
 
 ## Light
 
@@ -115,6 +147,7 @@ poster. The wasm is about 160 KB gzipped.
 |------|------------|
 | `days/` | The days; `00.wgsl` is the template |
 | `shaders/render.wgsl` | March, materials, glass, lights, shadows, fog |
+| `shaders/paint.wgsl` | For `paint` and `ink`: natural, toon, halftone, outlines |
 | `shaders/sdf.wgsl` | Shapes, `rotate`, `repeat` |
 | `shaders/` | Also `frame`, `colour`, and `hash` and `noise` to `use` when needed |
 | `src/scene.rs` | A day's pipeline, `Frame`, loading shaders |

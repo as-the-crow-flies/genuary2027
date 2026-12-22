@@ -59,9 +59,19 @@ impl Gpu {
         &self,
         module: &wgpu::ShaderModule,
         entry: &str,
-        format: wgpu::TextureFormat,
+        formats: &[wgpu::TextureFormat],
         blend: Option<wgpu::BlendState>,
     ) -> wgpu::RenderPipeline {
+        let targets: Vec<_> = formats
+            .iter()
+            .map(|&format| {
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })
+            })
+            .collect();
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: None,
@@ -77,11 +87,7 @@ impl Gpu {
             fragment: Some(wgpu::FragmentState {
                 module,
                 entry_point: Some(entry),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &targets,
                 compilation_options: Default::default(),
             }),
             multiview_mask: None,
@@ -106,20 +112,26 @@ impl Gpu {
     }
 }
 
-/// Run `pipeline` over all of `target`, on black, or on what is there (`keep`).
-pub fn draw(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, keep: bool) {
+/// Run `pipeline` over all of `targets`, on black, or on what is there (`keep`).
+pub fn draw(encoder: &mut wgpu::CommandEncoder, targets: &[&wgpu::TextureView], pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, keep: bool) {
     let load = if keep { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) };
+    let attachments: Vec<_> = targets
+        .iter()
+        .map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        })
+        .collect();
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: None,
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load,
-                store: wgpu::StoreOp::Store,
-            },
-        })],
+        color_attachments: &attachments,
         ..Default::default()
     });
     pass.set_pipeline(pipeline);

@@ -26,6 +26,14 @@ fn light(i: u32) -> Light {
     return Light(vec3f(-2.2, 0.3, -1.6), vec3f(-1.0, 2.6, -1.9), 0.04, 20.0 * vec3f(0.15, 0.5, 1.0));
 }
 
+fn paint(g: Layers, p: vec2f) -> vec3f {
+    return natural(g);
+}
+
+fn ink(colour: vec3f, p: vec2f) -> vec3f {
+    return colour;
+}
+
 fn scene(p: vec3f) -> Surface {
     let floor = surface(p.y, vec3f(0.35), 0.45, 0.0);
 

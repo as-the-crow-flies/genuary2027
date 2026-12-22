@@ -9,10 +9,13 @@
 //   fn sky(ray: vec3f) -> vec3f
 //   fn light(i: u32) -> Light
 //   fn scene(p: vec3f) -> Surface
+//   fn paint(g: Layers, p: vec2f) -> vec3f      the colour of a pixel, from all its layers
+//   fn ink(colour: vec3f, p: vec2f) -> vec3f    drawn over that, looking at pixels around it
 use frame;
 use fullscreen;
 use colour;
 use sdf;
+use paint;
 
 const PI = 3.14159265359;
 const FAR = 100.0;  // where the sky starts
@@ -50,22 +53,30 @@ struct Surface {
     emission: vec3f, // looks bright, but lights nothing: for that, make it a Light
     depth: f32,     // how far light gets in; 0 is opaque
     index: f32,     // of refraction, for glass; else 0
+    id: f32,        // for `paint` and `ink`: 0, or what `tag` made it
 }
 
 fn surface(distance: f32, colour: vec3f, roughness: f32, metal: f32) -> Surface {
-    return Surface(distance, colour, roughness, metal, vec3f(0.0), 0.0, 0.0);
+    return Surface(distance, colour, roughness, metal, vec3f(0.0), 0.0, 0.0, 0.0);
 }
 
 // Wax, skin, leaves, marble: light scatters inside and comes out elsewhere. A white sheet of
 // thickness `depth` lets half of it through.
 fn translucent(distance: f32, colour: vec3f, roughness: f32, depth: f32) -> Surface {
-    return Surface(distance, colour, roughness, 0.0, vec3f(0.0), depth, 0.0);
+    return Surface(distance, colour, roughness, 0.0, vec3f(0.0), depth, 0.0, 0.0);
 }
 
 // Clear, and bends light: `index` is 1.33 for water, 1.5 for glass, 2.4 for diamond. White
 // light is `colour` after going `depth` through it. To put something inside, carve room for it.
 fn glass(distance: f32, colour: vec3f, depth: f32, index: f32) -> Surface {
-    return Surface(distance, colour, 0.0, 0.0, vec3f(0.0), depth, index);
+    return Surface(distance, colour, 0.0, 0.0, vec3f(0.0), depth, index, 0.0);
+}
+
+// Give it a number, 1 or more, to paint it or outline it by.
+fn tag(s: Surface, id: f32) -> Surface {
+    var tagged = s;
+    tagged.id = id;
+    return tagged;
 }
 
 fn is_glass(s: Surface) -> bool {
@@ -89,6 +100,7 @@ fn melt(a: Surface, b: Surface, k: f32) -> Surface {
         mix(a.emission, b.emission, t),
         mix(a.depth, b.depth, t),
         mix(a.index, b.index, t),
+        select(a.id, b.id, t > 0.5),
     );
 }
 
@@ -133,7 +145,7 @@ fn arrives(p: vec3f, towards: vec3f, size: f32, far: f32, soft: bool) -> Arrives
     var last_filled = vec2f(0.0);
     var step = 0.01;
     var t = step;
-    for (var i = 0; i < STEPS && t < far && seen > -1.0 && thick.x < 12.0; i++) {
+    for (var i = 0; i < STEPS && t < far + 0.005 && seen > -1.0 && thick.x < 12.0; i++) {
         let s = scene(p + t * towards);
         let d = s.distance;
         var filled = vec2f(0.0);
@@ -158,7 +170,8 @@ fn arrives(p: vec3f, towards: vec3f, size: f32, far: f32, soft: bool) -> Arrives
         // is there, and smaller ones through things, to add them up smoothly.
         let free = (d - widths.y * t) / (1.0 + widths.y);
         let near = clamp(select(1.0, 0.3, s.depth > 0.0) * abs(d), 0.01 + 0.3 * size * t, 0.5 + 0.2 * t);
-        step = max(free, near);
+        // The last one ends at the light, which may be inside something.
+        step = min(max(free, near), max(far - t, 0.01));
         t += step;
     }
     // Glass bends light away where it enters at an angle, and the shadow gets a dark rim. For a
@@ -232,8 +245,19 @@ fn reflects(s: Surface) -> vec3f {
     return mix(vec3f(select(0.04, bend * bend, is_glass(s))), s.colour, s.metal);
 }
 
+struct Shaded {
+    diffuse: vec3f,
+    gloss: vec3f,
+    direct: f32,   // from the sun and the lights, and if nothing were in the way
+    possible: f32,
+}
+
+fn brightness(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
 // The light that leaves p towards v.
-fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> vec3f {
+fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> Shaded {
     let soft = s.depth > 0.0 && !is_glass(s);
     var diffuse = s.colour * (1.0 - s.metal);
     let head_on = reflects(s);
@@ -241,35 +265,42 @@ fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> vec3f {
     let mirror = reflect(-v, n);
     let start = p + 0.002 * n;
 
-    var sum = s.emission;
+    var sum = Shaded(vec3f(0.0), s.emission, 0.0, 0.0);
     if (is_glass(s)) {
         diffuse = vec3f(0.0);
     } else if (soft) {
         let behind = arrives(p, -n, BROAD, FAR, true).broad;
         diffuse = layer_colour(s.colour, behind);
-        sum += LEAK * behind * sky(-n);
+        sum.diffuse += LEAK * behind * sky(-n);
     }
-    sum += diffuse * sky(n);
-    sum += gloss_sky(max(dot(n, v), 0.0), s.roughness, head_on) * mix(sky(mirror), sky(n), s.roughness);
+    sum.diffuse += diffuse * sky(n);
+    sum.gloss += gloss_sky(max(dot(n, v), 0.0), s.roughness, head_on) * mix(sky(mirror), sky(n), s.roughness);
 
     let sun = sun();
     let towards = normalize(sun.towards);
     if (any(sun.colour > vec3f(0.0)) && (soft || dot(n, towards) > 0.0)) {
         let light = arrives(start, towards, sun.size, FAR, soft);
+        let arriving = sun.colour * max(dot(n, towards), 0.0);
+        sum.diffuse += arriving * light.straight * diffuse;
         // The gloss shows a sun of this size.
-        let arriving = diffuse * max(dot(n, towards), 0.0)
-                     + PI * gloss(n, v, towards, min(alpha + 0.5 * sun.size, 1.0), head_on);
-        sum += sun.colour * light.straight * arriving;
-        if (soft) { sum += sun.colour * light.broad * backlight(n, towards); }
+        sum.gloss += sun.colour * light.straight
+                   * PI * gloss(n, v, towards, min(alpha + 0.5 * sun.size, 1.0), head_on);
+        if (soft) { sum.diffuse += sun.colour * light.broad * backlight(n, towards); }
+        sum.direct += brightness(arriving * light.straight);
+        sum.possible += brightness(arriving);
     }
 
     for (var i = 0u; i < LIGHTS; i++) {
-        sum += shade_light(start, v, n, mirror, lights[i], diffuse, head_on, alpha, soft);
+        let one = shade_light(start, v, n, mirror, lights[i], diffuse, head_on, alpha, soft);
+        sum.diffuse += one.diffuse;
+        sum.gloss += one.gloss;
+        sum.direct += one.direct;
+        sum.possible += one.possible;
     }
     return sum;
 }
 
-fn shade_light(p: vec3f, v: vec3f, n: vec3f, mirror: vec3f, light: Light, diffuse: vec3f, head_on: vec3f, alpha: f32, soft: bool) -> vec3f {
+fn shade_light(p: vec3f, v: vec3f, n: vec3f, mirror: vec3f, light: Light, diffuse: vec3f, head_on: vec3f, alpha: f32, soft: bool) -> Shaded {
     let a = light.a - p;
     let b = light.b - p;
     let la = length(a);
@@ -305,11 +336,18 @@ fn shade_light(p: vec3f, v: vec3f, n: vec3f, mirror: vec3f, light: Light, diffus
 
     let faded = light.colour * exp(-FOG * d);
     let size = sqrt(area / PI) / d;
-    let front = max(arriving, 0.0) * diffuse / PI + shine;
-    let back = select(0.0, area / (PI * d * d) * backlight(n, l), soft);
-    if (all(faded * (front + back) < vec3f(0.0005))) { return vec3f(0.0); }
+    let front = faded * max(arriving, 0.0) / PI;
+    let back = faded * select(0.0, area / (PI * d * d) * backlight(n, l), soft);
+    if (all(front * diffuse + faded * shine + back < vec3f(0.0005))) {
+        return Shaded(vec3f(0.0), vec3f(0.0), 0.0, 0.0);
+    }
     let seen = arrives(p, l, size, d - light.radius, soft);
-    return faded * (front * seen.straight + back * seen.broad);
+    return Shaded(
+        front * diffuse * seen.straight + back * seen.broad,
+        faded * shine * seen.straight,
+        brightness(front * seen.straight),
+        brightness(front),
+    );
 }
 
 // ---- Fog: the same everywhere ----
@@ -386,10 +424,27 @@ fn lamp(p: vec3f) -> Surface {
     return nearest;
 }
 
-// The light that comes from the direction `towards`.
-fn trace(camera: vec3f, towards: vec3f) -> vec3f {
-    var light = vec3f(0.0);
-    var through = vec3f(1.0); // what is left of light from further on
+// All there is to know about a pixel. `natural` in paint.wgsl puts it together as it really looks.
+struct Layers {
+    position: vec3f,
+    normal: vec3f,
+    depth: f32,      // the distance to it; FAR for the sky
+    id: f32,         // 0, or its `tag`; -1 for the lights and the sky
+    ray: vec3f,      // from the camera to it
+    albedo: vec3f,   // its colour
+    roughness: f32,
+    metal: f32,
+    light: vec3f,    // diffuse, shadows included: albedo * light + gloss is how it looks
+    shadow: f32,     // how much of the sun and lights gets here: 1 all, 0 in shadow or facing away
+    gloss: vec3f,    // reflections and emission, and what is seen through glass
+    clear: f32,      // how much of it the fog leaves
+    fog: vec3f,      // what the fog adds, and the glow of the lights in it
+}
+
+fn trace(camera: vec3f, towards: vec3f) -> Layers {
+    var g: Layers;            // of the first thing the ray meets
+    var light = vec3f(0.0);   // from further on, through glass
+    var through = vec3f(1.0); // what is left of that
 
     var eye = camera;
     var ray = towards;
@@ -417,42 +472,63 @@ fn trace(camera: vec3f, towards: vec3f) -> vec3f {
 
         // The fog takes light away, and scatters the sky's in: far away, everything turns into
         // sky.
-        let fade = select(exp(-FOG * t), 1.0, inside);
-        let haze = sky(ray);
-        var seen = haze;
-        var lit = false;
-        if (t < FAR) {
-            let lamp = lamp(p);
-            lit = lamp.distance < s.distance;
-            p -= s.distance * n;
-            if (lit) {
-                seen = lamp.emission;
-            } else {
-                seen = shade(p, -ray, n, s);
-            }
-            seen = mix(haze, seen, fade);
-        }
+        let clear = select(exp(-FOG * t), 1.0, inside);
+        var fog = sky(ray) * (1.0 - clear);
         if (!inside) {
             for (var k = 0u; k < LIGHTS; k++) {
-                seen += glow(eye, ray, t, lights[k]);
+                fog += glow(eye, ray, t, lights[k]);
             }
         }
-        light += through * seen;
-        if (t >= FAR || lit || !is_glass(s)) { return light; }
 
-        through *= fade * (1.0 - gloss_sky(max(dot(n, -ray), 0.0), s.roughness, reflects(s)));
+        let lamp = lamp(p);
+        let shines = t >= FAR || lamp.distance < s.distance; // the sky or a light
+        var shaded = Shaded(vec3f(0.0), sky(ray), 0.0, 0.0);
+        if (shines) {
+            if (t < FAR) { shaded.gloss = lamp.emission; }
+        } else {
+            p -= s.distance * n;
+            shaded = shade(p, -ray, n, s);
+        }
+
+        if (i == 0) {
+            g.position = p;
+            g.normal = -ray;
+            g.depth = t;
+            g.id = -1.0;
+            g.ray = ray;
+            g.gloss = shaded.gloss;
+            g.clear = clear;
+            g.fog = fog;
+            if (!shines) {
+                g.normal = n;
+                g.id = s.id;
+                g.albedo = s.colour;
+                g.roughness = s.roughness;
+                g.metal = s.metal;
+                g.light = shaded.diffuse / max(s.colour, vec3f(0.001));
+                g.shadow = shaded.direct / max(shaded.possible, 1e-6);
+            }
+        } else {
+            light += through * ((shaded.diffuse + shaded.gloss) * clear + fog);
+            through *= clear;
+        }
+        if (shines || !is_glass(s)) {
+            through = vec3f(0.0);
+            break;
+        }
+
+        through *= 1.0 - gloss_sky(max(dot(n, -ray), 0.0), s.roughness, reflects(s));
         ray = refract(ray, n, 1.0 / s.index);
         eye = p;
         before += t;
         inside = true;
         medium = s;
     }
-    return light + through * sky(ray);
+    g.gloss += light + through * sky(ray);
+    return g;
 }
 
-// The colour at a point of the picture, in pixels. Tone mapped here, before anything is averaged,
-// so the edges of bright things are smooth too.
-fn look(position: vec2f) -> vec4f {
+fn look(position: vec2f) -> Layers {
     for (var i = 0u; i < LIGHTS; i++) {
         lights[i] = light(i);
     }
@@ -461,49 +537,81 @@ fn look(position: vec2f) -> vec4f {
     let right = normalize(cross(forward, vec3f(0.0, 1.0, 0.0)));
     let up = cross(right, forward);
     let uv = centred(position);
-    let ray = normalize(uv.x * right + uv.y * up + camera.zoom * forward);
-    return vec4f(tonemap(trace(camera.eye, ray)), 1.0);
+    return trace(camera.eye, normalize(uv.x * right + uv.y * up + camera.zoom * forward));
 }
 
-// First, one ray per pixel.
+// A place in the picture in pixels of a 1080 wide one, so that dots and lines are as large in a
+// smaller, live picture.
+fn on_paper(position: vec2f) -> vec2f {
+    return position * 1080.0 / min(frame.size.x, frame.size.y);
+}
+
+// ---- First pass: one ray per pixel, painted ----
+
+struct Painted {
+    @location(0) colour: vec4f,
+    @location(1) shape: vec4f, // for `ink`: see `Pixel`
+}
+
 @fragment
-fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return look(position.xy);
+fn first_pass(@builtin(position) position: vec4f) -> Painted {
+    let g = look(position.xy);
+    // The normal is 1 long, so its length can carry the id.
+    return Painted(vec4f(paint(g, on_paper(position.xy)), 1.0), vec4f(g.normal * (2.0 + g.id), g.depth));
 }
 
-// ---- Anti-aliasing: more rays where a pixel differs from its neighbours ----
+// ---- Second pass: more rays where a pixel differs from its neighbours, then ink ----
 
 const RAYS = 5;        // for a pixel on an edge, the first one included
 const CONTRAST = 0.05; // what counts as an edge, of 1
 
-@group(0) @binding(1) var first: texture_2d<f32>;
+@group(0) @binding(1) var painted: texture_2d<f32>;
+@group(0) @binding(2) var shapes: texture_2d<f32>;
 
-// About as the eye sees it.
-fn seen_at(pixel: vec2i) -> vec3f {
-    let last = vec2i(frame.size) - 1;
-    return sqrt(textureLoad(first, clamp(pixel, vec2i(0), last), 0).rgb);
+fn within(pixel: vec2i) -> vec2i {
+    return clamp(pixel, vec2i(0), vec2i(frame.size) - 1);
+}
+
+// What `ink` can see of any pixel.
+struct Pixel {
+    normal: vec3f,
+    depth: f32,
+    id: f32,
+}
+
+fn pixel_at(p: vec2f) -> Pixel {
+    let shape = textureLoad(shapes, within(vec2i(p * min(frame.size.x, frame.size.y) / 1080.0)), 0);
+    let size = length(shape.xyz);
+    return Pixel(shape.xyz / size, shape.w, round(size) - 2.0);
+}
+
+fn colour_at(p: vec2f) -> vec3f {
+    return textureLoad(painted, within(vec2i(p * min(frame.size.x, frame.size.y) / 1080.0)), 0).rgb;
 }
 
 // Whatever makes the edge: an outline, a pattern, a shadow, something behind glass. The rays are
-// the same every frame, so nothing shimmers.
+// the same every frame, so nothing shimmers. They are averaged after `paint`, as mixed layers
+// would be of nothing that exists.
 @fragment
-fn edges(@builtin(position) position: vec4f) -> @location(0) vec4f {
+fn second_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    _ = shapes; // bound, also when `ink` doesn't look at it
     let pixel = vec2i(position.xy);
-    var low = seen_at(pixel);
+    var sum = textureLoad(painted, pixel, 0).rgb;
+    var low = sqrt(sum);
     var high = low;
     for (var i = 0; i < 9; i++) {
-        let c = seen_at(pixel + vec2i(i % 3, i / 3) - 1);
+        let c = sqrt(textureLoad(painted, within(pixel + vec2i(i % 3, i / 3) - 1), 0).rgb);
         low = min(low, c);
         high = max(high, c);
     }
-    if (all(high - low < vec3f(CONTRAST))) {
-        return textureLoad(first, pixel, 0);
+    if (any(high - low >= vec3f(CONTRAST))) {
+        for (var i = 1; i < RAYS; i++) {
+            // Spread evenly over the pixel; the first went through the middle.
+            // http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
+            let point = position.xy + fract(0.5 + f32(i) * vec2f(0.7548777, 0.5698403)) - 0.5;
+            sum += paint(look(point), on_paper(point));
+        }
+        sum /= f32(RAYS);
     }
-    var sum = textureLoad(first, pixel, 0);
-    for (var i = 1; i < RAYS; i++) {
-        // Spread evenly over the pixel; the first went through the middle.
-        // http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
-        sum += look(position.xy + fract(0.5 + f32(i) * vec2f(0.7548777, 0.5698403)) - 0.5);
-    }
-    return sum / f32(RAYS);
+    return vec4f(ink(sum, on_paper(position.xy)), 1.0);
 }

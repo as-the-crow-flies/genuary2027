@@ -53,10 +53,10 @@ impl Finish {
         let module = gpu.module(crate::scene::shader("shaders/finish.wgsl").unwrap());
         Self {
             pipelines: [
-                gpu.pipeline(&module, "screen", screen, None),
-                gpu.pipeline(&module, "still", STILL_FORMAT, None),
-                gpu.pipeline(&module, "add", FORMAT, None),
-                gpu.pipeline(&module, "add", FORMAT, Some(wgpu::BlendState::ADDITIVE)),
+                gpu.pipeline(&module, "screen", &[screen], None),
+                gpu.pipeline(&module, "still", &[STILL_FORMAT], None),
+                gpu.pipeline(&module, "add", &[FORMAT], None),
+                gpu.pipeline(&module, "add", &[FORMAT], Some(wgpu::BlendState::ADDITIVE)),
             ],
             params: gpu.uniform(size_of::<Params>()),
             sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -79,7 +79,7 @@ impl Finish {
             ],
         );
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        draw(&mut encoder, target, pipeline, &group, matches!(out, Out::Add));
+        draw(&mut encoder, &[target], pipeline, &group, matches!(out, Out::Add));
         gpu.queue.submit([encoder.finish()]);
     }
 }

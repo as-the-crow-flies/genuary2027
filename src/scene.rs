@@ -37,9 +37,14 @@ pub fn days() -> impl Iterator<Item = &'static str> {
 }
 
 pub struct Scene {
-    /// One ray per pixel, into `first`; then more at the edges it shows.
-    passes: [(wgpu::RenderPipeline, wgpu::BindGroup); 2],
-    first: wgpu::TextureView,
+    first: wgpu::RenderPipeline,
+    first_group: wgpu::BindGroup,
+    second: wgpu::RenderPipeline,
+    /// With `between`.
+    second_group: wgpu::BindGroup,
+    /// What the first pass leaves for the second: the painted colour, and the shape (normal,
+    /// depth and id).
+    between: [wgpu::TextureView; 2],
     frame: wgpu::Buffer,
     /// `const LOOP` in the shader: how long a recording is.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -54,14 +59,17 @@ impl Scene {
             .find_map(|line| line.strip_prefix("const LOOP: f32 = ")?.split(';').next()?.parse().ok())
             .ok_or("a day needs a line like `const LOOP: f32 = 8.0;`")?;
         let module = gpu.module(source);
-        let [once, edges] = ["fs", "edges"].map(|entry| gpu.pipeline(&module, entry, FORMAT, None));
-        let first = gpu.artboard(size);
+        let first = gpu.pipeline(&module, "first_pass", &[FORMAT; 2], None);
+        let second = gpu.pipeline(&module, "second_pass", &[FORMAT], None);
         let frame = gpu.uniform(size_of::<Frame>());
-        let once_group = gpu.bind(&once, &[frame.as_entire_binding()]);
-        let edges_group = gpu.bind(&edges, &[frame.as_entire_binding(), wgpu::BindingResource::TextureView(&first)]);
+        let first_group = gpu.bind(&first, &[frame.as_entire_binding()]);
+        let (between, second_group) = between(gpu, &second, &frame, size);
         Ok(Self {
-            passes: [(once, once_group), (edges, edges_group)],
             first,
+            first_group,
+            second,
+            second_group,
+            between,
             frame,
             seconds,
         })
@@ -69,19 +77,23 @@ impl Scene {
 
     /// Draw at another size from now on.
     pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2]) {
-        self.first = gpu.artboard(size);
-        let (edges, group) = &mut self.passes[1];
-        *group = gpu.bind(edges, &[self.frame.as_entire_binding(), wgpu::BindingResource::TextureView(&self.first)]);
+        (self.between, self.second_group) = between(gpu, &self.second, &self.frame, size);
     }
 
     pub fn draw(&self, gpu: &Gpu, frame: &Frame, target: &wgpu::TextureView) {
         gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(frame));
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for ((pipeline, group), target) in self.passes.iter().zip([&self.first, target]) {
-            draw(&mut encoder, target, pipeline, group, false);
-        }
+        draw(&mut encoder, &self.between.each_ref(), &self.first, &self.first_group, false);
+        draw(&mut encoder, &[target], &self.second, &self.second_group, false);
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+fn between(gpu: &Gpu, second: &wgpu::RenderPipeline, frame: &wgpu::Buffer, size: [u32; 2]) -> ([wgpu::TextureView; 2], wgpu::BindGroup) {
+    let views = [gpu.artboard(size), gpu.artboard(size)];
+    let [colour, shape] = views.each_ref().map(wgpu::BindingResource::TextureView);
+    let group = gpu.bind(second, &[frame.as_entire_binding(), colour, shape]);
+    (views, group)
 }
 
 /// A shader (path from the crate root) with its `use` imports inlined. Natively it is read

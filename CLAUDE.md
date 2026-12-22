@@ -26,12 +26,17 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 ## Conventions
 
 - `shaders/render.wgsl` has the entry point and calls what a day defines: `LOOP`, `FOG`,
-  `LIGHTS`, `camera`, `sun`, `sky`, `light`, `scene`. It is only validated through a day.
+  `LIGHTS`, `camera`, `sun`, `sky`, `light`, `scene`, `paint`, `ink`. It is only validated through a day.
 - `src/scene.rs` reads the line `const LOOP: f32 = 8.0;` as text, for the length of a recording.
 - The first line of a day, `// 07 · Title`, is its title in the gallery.
-- Anti-aliasing is the second pass, `edges` in `shaders/render.wgsl`: more rays where the first
+- Anti-aliasing is in `second_pass` in `shaders/render.wgsl`: more rays where the first
   pass shows contrast. No jitter between frames (it shimmers) and no coverage from distances (it
   only knows outlines): both were tried.
+- `paint` sees all `Layers` of its own pixel, and runs for every ray; `ink` runs once per pixel
+  and sees its neighbours' colour, normal, depth and id. Only those are stored (16 bytes per
+  pixel), as phones are short of memory bandwidth: add to `Layers`, not to the textures.
+- `natural` must keep giving the physical picture: compare day 00 before and after.
+- Dense patterns go in `ink`: in `paint` each dot is an edge that asks for more rays.
 - `BROAD` and `LEAK` were fitted to a random walk in balls and sheets; don't tune them by eye.
 - `Frame` in `src/scene.rs` and `shaders/frame.wgsl` must match.
 - Pipelines use layouts from the shader (`layout: None`): a bind group lists exactly the
