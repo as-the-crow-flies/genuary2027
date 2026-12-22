@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- web/build.sh makes this "../" in the copy for each sketch (/07/index.html). -->
+    <base href="./" />
+    <title>genuary 2027</title>
+    <style>
+        html, body { margin: 0; min-height: 100%; background: #000; color: #ccc; font-family: system-ui, sans-serif; }
+        body.live { height: 100dvh; overflow: hidden; }
+        canvas { display: block; width: 100vw; height: 100dvh; outline: none; touch-action: none; }
+        main { max-width: 60rem; margin: 0 auto; padding: 2rem 1rem; }
+        h1 { font-weight: 400; }
+        #list { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 1rem; padding: 0; list-style: none; }
+        #list a { color: inherit; text-decoration: none; }
+        #list img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #111; }
+        #list span { display: block; padding: 0.4rem 0; font-size: 0.9rem; }
+        #fallback { display: grid; place-items: center; min-height: 100dvh; text-align: center; padding: 1rem; box-sizing: border-box; }
+        #fallback img { max-width: min(100%, 40rem); }
+        #message { position: fixed; inset: auto 1rem 1rem 1rem; padding: 1rem; background: #3a1414; color: #ffb4b4;
+                   font-family: ui-monospace, monospace; white-space: pre-wrap; max-height: 50vh; overflow: auto; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+    <canvas id="canvas" tabindex="0" hidden></canvas>
+    <main id="gallery" hidden>
+        <h1>genuary 2027</h1>
+        <ul id="list"></ul>
+    </main>
+    <div id="fallback" hidden>
+        <div>
+            <img id="poster" alt="" />
+            <p>This browser can't run it live: it needs WebGPU.<br />Try Safari on iOS 26 or later, or Chrome.</p>
+        </div>
+    </div>
+    <pre id="message" hidden></pre>
+    <script type="module">
+        // `sketches.json`: [{ "name": "07", "title": "..." }], written by web/build.sh.
+        const sketches = await (await fetch("sketches.json")).json();
+        const params = new URLSearchParams(location.search);
+        // /genuary2027/07/ or ?sketch=07 (or ?sketch=7).
+        const last = location.pathname.split("/").filter(Boolean).pop();
+        let name = params.get("sketch") ?? (sketches.some((s) => s.name === last) ? last : null);
+        if (name && /^\d$/.test(name)) name = "0" + name;
+        const $ = (id) => document.getElementById(id);
+
+        if (!name) {
+            document.title = "genuary 2027";
+            for (const { name, title } of [...sketches].reverse()) {
+                const item = document.createElement("li");
+                item.innerHTML = `<a href="${name}/"><img loading="lazy" src="posters/${name}.jpg" alt="" /><span></span></a>`;
+                item.querySelector("span").textContent = title;
+                item.querySelector("img").onerror = (event) => event.target.removeAttribute("src");
+                $("list").append(item);
+            }
+            $("gallery").hidden = false;
+        } else if (!(await navigator.gpu?.requestAdapter())) {
+            // No WebGPU, or WebGPU without a GPU behind it: show the poster instead.
+            $("poster").src = `posters/${name}.jpg`;
+            $("fallback").hidden = false;
+        } else {
+            document.title = `genuary ${name}`;
+            document.body.classList.add("live");
+            $("canvas").hidden = false;
+            const wasm = await import("./pkg/genuary.js");
+            await wasm.default();
+            if (!wasm.run_sketch(name, Number(params.get("seed") ?? 1))) {
+                $("message").textContent = `There is no sketch ${name}.`;
+                $("message").hidden = false;
+            }
+            $("canvas").focus();
+        }
+    </script>
+</body>
+</html>

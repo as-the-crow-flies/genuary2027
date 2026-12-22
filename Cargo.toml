@@ -1,0 +1,43 @@
+[package]
+name = "genuary"
+version = "0.1.0"
+edition = "2021"
+description = "Genuary 2027: one sketch a day, in Rust + wgpu, natively, on the web and on phones."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+# Lean, as in grain. On the web wgpu is only the WebGPU bindings: no wgpu-core, no naga,
+# no WebGL. Natively, Metal, Vulkan and DX12 (no GLES).
+[dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "webgpu", "metal", "vulkan", "dx12"] }
+winit = "0.30"
+bytemuck = { version = "1", features = ["derive"] }
+log = "0.4"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger = "0.11"
+naga = { version = "31", features = ["wgsl-in"] } # checks shaders when they are hot reloaded
+pollster = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+console_log = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "History", "HtmlCanvasElement", "Location", "UrlSearchParams", "Window"] }
+
+[build-dependencies]
+naga = { version = "31", features = ["wgsl-in"] }
+
+# Dependencies are optimised even in debug builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+# A small .wasm for phones.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,28 @@
+// Run with `task: spawn` from the command palette.
+[
+  {
+    "label": "genuary: run newest",
+    "command": "cargo run --release",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "genuary: record newest",
+    "command": "cargo run --release -- $(sed -n 's/^ *\"\\([^\"]*\\)\" => .*/\\1/p' src/sketches.rs | tail -1) --record",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  },
+  {
+    // Builds, serves on http://localhost:8123 and opens the browser. Stop with ctrl-c.
+    "label": "genuary: run web",
+    "command": "./web/build.sh && { (sleep 1; open http://localhost:8123) & python3 -m http.server 8123 --bind 127.0.0.1 -d dist; }",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false
+  }
+]

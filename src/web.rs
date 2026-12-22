@@ -1,0 +1,47 @@
+//! The web build: `index.html` picks the sketch and calls [`run_sketch`].
+
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+/// Run the sketch called `name` (`"07"`) with `seed`. Returns false if there is none.
+#[wasm_bindgen]
+pub fn run_sketch(name: &str, seed: u32) -> bool {
+    console_log::init_with_level(log::Level::Warn).ok();
+    std::panic::set_hook(Box::new(|info| {
+        console_error_panic_hook::hook(info);
+        show_message(&info.to_string());
+    }));
+    crate::start(name, crate::Options { seed, record: None })
+}
+
+/// The `<canvas id="canvas">` element from `index.html`.
+pub fn canvas() -> web_sys::HtmlCanvasElement {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("canvas"))
+        .and_then(|element| element.dyn_into().ok())
+        .expect("index.html needs a <canvas id=\"canvas\">")
+}
+
+/// Put the seed in the address, so this variant can be shared.
+pub fn show_seed(seed: u32) {
+    let Some(window) = web_sys::window() else { return };
+    let Ok(search) = window.location().search() else { return };
+    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    params.set("seed", &seed.to_string());
+    let url = format!("?{}", String::from(params.to_string()));
+    if let Ok(history) = window.history() {
+        history.replace_state_with_url(&JsValue::NULL, "", Some(&url)).ok();
+    }
+}
+
+/// Show a message (e.g. a panic) on the page.
+fn show_message(message: &str) {
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("message"))
+    {
+        element.set_text_content(Some(message));
+        element.remove_attribute("hidden").ok();
+    }
+}

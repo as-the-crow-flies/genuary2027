@@ -1,0 +1,132 @@
+//! Natively: frames from the GPU into `ffmpeg`, for stills and video.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use crate::finish::STILL_FORMAT;
+use crate::kit::{texture, Texture};
+
+/// An 8-bit copy of the artboard, and a buffer to read it back through.
+pub struct Readback {
+    pub target: Texture,
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    /// Bytes per row in `buffer`: copies need a multiple of 256.
+    row: u32,
+}
+
+impl Readback {
+    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+        let row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        Self {
+            target: texture(device, size, STILL_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC),
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: row as u64 * size[1] as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+            size,
+            row,
+        }
+    }
+
+    /// Copy `target` to the CPU, waiting for the GPU: RGBA, 8 bits, rows without padding.
+    pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+        let [width, height] = self.size;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.target.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        self.buffer.map_async(wgpu::MapMode::Read, .., |result| result.expect("could not read the frame back"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU lost");
+
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        {
+            let view = self.buffer.get_mapped_range(..).expect("mapped");
+            for row in view.chunks(self.row as usize) {
+                pixels.extend_from_slice(&row[..(width * 4) as usize]);
+            }
+        }
+        self.buffer.unmap();
+        pixels
+    }
+}
+
+/// `ffmpeg`, reading raw RGBA frames of `size` from its stdin.
+fn ffmpeg(size: [u32; 2], fps: f32, output: &[&str]) -> Child {
+    let size = format!("{}x{}", size[0], size[1]);
+    let fps = fps.to_string();
+    let mut args = vec!["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-framerate", &fps, "-i", "-"];
+    args.extend_from_slice(output);
+    Command::new("ffmpeg")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("could not start ffmpeg: install it (brew install ffmpeg)")
+}
+
+/// A PNG or JPEG, by the extension of `path`.
+pub fn save_still(path: &Path, size: [u32; 2], pixels: &[u8]) {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    let path = path.to_string_lossy();
+    let mut child = ffmpeg(size, 1.0, &["-frames:v", "1", "-q:v", "2", &path]);
+    child.stdin.take().unwrap().write_all(pixels).unwrap();
+    if child.wait().is_ok_and(|status| status.success()) {
+        log::info!("saved {path}");
+    }
+}
+
+/// An H.264 video, as Instagram wants it: yuv420p, `faststart`.
+pub struct Video {
+    child: Child,
+    path: String,
+}
+
+impl Video {
+    pub fn new(path: &Path, size: [u32; 2], fps: f32) -> Self {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        let path = path.to_string_lossy().to_string();
+        let child = ffmpeg(
+            size,
+            fps,
+            &["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", &path],
+        );
+        Self { child, path }
+    }
+
+    pub fn push(&mut self, pixels: &[u8]) {
+        self.child.stdin.as_mut().unwrap().write_all(pixels).expect("ffmpeg stopped");
+    }
+
+    pub fn finish(mut self) {
+        drop(self.child.stdin.take());
+        if self.child.wait().is_ok_and(|status| status.success()) {
+            log::info!("saved {}", self.path);
+        }
+    }
+}
