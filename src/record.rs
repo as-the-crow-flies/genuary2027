@@ -1,44 +1,87 @@
-//! Natively: frames from the GPU into `ffmpeg`, for stills and video.
+//! Natively: frames from the GPU into `ffmpeg`, for stills and video. No window needed.
 
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use crate::finish::STILL_FORMAT;
-use crate::kit::{texture, Texture};
+use crate::app::{Record, FPS};
+use crate::finish::{Finish, Out, Params, STILL_FORMAT};
+use crate::gpu::{Gpu, SIZE};
+use crate::scene::{Frame, Scene};
 
-/// An 8-bit copy of the artboard, and a buffer to read it back through.
-pub struct Readback {
-    pub target: Texture,
+/// With `--blur`, the sub-frames span this much of a frame (180°, as on a film camera).
+const SHUTTER: f32 = 0.5;
+
+/// Record `day` to `out/07.mp4`, each frame exactly `1 / FPS` after the last, and the middle
+/// one as the poster for the gallery and for browsers without WebGPU.
+pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
+    let scene = Scene::new(gpu, day, SIZE).unwrap_or_else(|error| panic!("{error}"));
+    let stills = Stills::new(gpu);
+    let mut video = Video::new(format!("out/{day}.mp4").as_ref(), FPS);
+    let frames = (record.seconds.unwrap_or(scene.seconds) * FPS).round() as u32;
+    for index in 0..frames {
+        let time = index as f32 / FPS;
+        let pixels = stills.render(gpu, &scene, Frame { time, ..Frame::new(seed, SIZE) }, record.blur.max(1));
+        if index == frames / 2 {
+            save_still(format!("web/posters/{day}.jpg").as_ref(), &pixels);
+        }
+        video.push(&pixels);
+    }
+    video.finish();
+}
+
+/// Renders frames to 8 bits, and reads them back.
+pub struct Stills {
+    artboard: wgpu::TextureView,
+    /// Sub-frames are added up here.
+    sum: wgpu::TextureView,
+    finish: Finish,
+    target: wgpu::Texture,
     buffer: wgpu::Buffer,
-    size: [u32; 2],
     /// Bytes per row in `buffer`: copies need a multiple of 256.
     row: u32,
 }
 
-impl Readback {
-    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
-        let row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+impl Stills {
+    pub fn new(gpu: &Gpu) -> Self {
+        let row = (SIZE[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         Self {
-            target: texture(device, size, STILL_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC),
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+            artboard: gpu.artboard(SIZE),
+            sum: gpu.artboard(SIZE),
+            finish: Finish::new(gpu, STILL_FORMAT),
+            target: gpu.texture(SIZE, STILL_FORMAT, wgpu::TextureUsages::COPY_SRC),
+            buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("readback"),
-                size: row as u64 * size[1] as u64,
+                size: row as u64 * SIZE[1] as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
-            size,
             row,
         }
     }
 
+    /// `frame`, as the average of `blur` sub-frames across the shutter.
+    pub fn render(&self, gpu: &Gpu, scene: &Scene, frame: Frame, blur: u32) -> Vec<u8> {
+        let gain = 1.0 / blur as f32;
+        for k in 0..blur {
+            let time = frame.time + SHUTTER / FPS * k as f32 * gain;
+            scene.draw(gpu, &Frame { time, ..frame }, &self.artboard);
+            let out = if k == 0 { Out::Set } else { Out::Add };
+            self.finish.draw(gpu, out, &self.artboard, &self.sum, Params::default());
+        }
+        let noise = (frame.time * FPS).round() as u32;
+        let target = self.target.create_view(&Default::default());
+        self.finish.draw(gpu, Out::Still, &self.sum, &target, Params { gain, noise, ..Default::default() });
+        self.read(gpu)
+    }
+
     /// Copy `target` to the CPU, waiting for the GPU: RGBA, 8 bits, rows without padding.
-    pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
-        let [width, height] = self.size;
+    fn read(&self, Gpu { device, queue }: &Gpu) -> Vec<u8> {
+        let [width, height] = SIZE;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.target.texture,
+                texture: &self.target,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -73,9 +116,9 @@ impl Readback {
     }
 }
 
-/// `ffmpeg`, reading raw RGBA frames of `size` from its stdin.
-fn ffmpeg(size: [u32; 2], fps: f32, output: &[&str]) -> Child {
-    let size = format!("{}x{}", size[0], size[1]);
+/// `ffmpeg`, reading raw RGBA frames from its stdin.
+fn ffmpeg(fps: f32, output: &[&str]) -> Child {
+    let size = format!("{}x{}", SIZE[0], SIZE[1]);
     let fps = fps.to_string();
     let mut args = vec!["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-framerate", &fps, "-i", "-"];
     args.extend_from_slice(output);
@@ -87,12 +130,12 @@ fn ffmpeg(size: [u32; 2], fps: f32, output: &[&str]) -> Child {
 }
 
 /// A PNG or JPEG, by the extension of `path`.
-pub fn save_still(path: &Path, size: [u32; 2], pixels: &[u8]) {
+pub fn save_still(path: &Path, pixels: &[u8]) {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok();
     }
     let path = path.to_string_lossy();
-    let mut child = ffmpeg(size, 1.0, &["-frames:v", "1", "-q:v", "2", &path]);
+    let mut child = ffmpeg(1.0, &["-frames:v", "1", "-q:v", "2", &path]);
     child.stdin.take().unwrap().write_all(pixels).unwrap();
     if child.wait().is_ok_and(|status| status.success()) {
         log::info!("saved {path}");
@@ -106,13 +149,12 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn new(path: &Path, size: [u32; 2], fps: f32) -> Self {
+    pub fn new(path: &Path, fps: f32) -> Self {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
         let path = path.to_string_lossy().to_string();
         let child = ffmpeg(
-            size,
             fps,
             &["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", &path],
         );

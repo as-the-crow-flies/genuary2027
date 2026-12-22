@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <!-- web/build.sh makes this "../" in the copy for each sketch (/07/index.html). -->
+    <!-- web/build.sh makes this "../" in the copy for each day (/07/index.html). -->
     <base href="./" />
     <title>genuary 2027</title>
     <style>
@@ -37,18 +37,18 @@
     </div>
     <pre id="message" hidden></pre>
     <script type="module">
-        // `sketches.json`: [{ "name": "07", "title": "..." }], written by web/build.sh.
-        const sketches = await (await fetch("sketches.json")).json();
+        // `days.json`: [{ "name": "07", "title": "..." }], written by web/build.sh.
+        const days = await (await fetch("days.json")).json();
         const params = new URLSearchParams(location.search);
-        // /genuary2027/07/ or ?sketch=07 (or ?sketch=7).
+        // /genuary2027/07/ or ?day=07 (or ?day=7).
         const last = location.pathname.split("/").filter(Boolean).pop();
-        let name = params.get("sketch") ?? (sketches.some((s) => s.name === last) ? last : null);
+        let name = params.get("day") ?? (days.some((s) => s.name === last) ? last : null);
         if (name && /^\d$/.test(name)) name = "0" + name;
         const $ = (id) => document.getElementById(id);
 
         if (!name) {
             document.title = "genuary 2027";
-            for (const { name, title } of [...sketches].reverse()) {
+            for (const { name, title } of [...days].reverse()) {
                 const item = document.createElement("li");
                 item.innerHTML = `<a href="${name}/"><img loading="lazy" src="posters/${name}.jpg" alt="" /><span></span></a>`;
                 item.querySelector("span").textContent = title;
@@ -66,8 +66,8 @@
             $("canvas").hidden = false;
             const wasm = await import("./pkg/genuary.js");
             await wasm.default();
-            if (!wasm.run_sketch(name, Number(params.get("seed") ?? 1))) {
-                $("message").textContent = `There is no sketch ${name}.`;
+            if (!wasm.run_day(name, Number(params.get("seed") ?? 1))) {
+                $("message").textContent = `There is no day ${name}.`;
                 $("message").hidden = false;
             }
             $("canvas").focus();

@@ -1,17 +1,21 @@
-//! The web build: `index.html` picks the sketch and calls [`run_sketch`].
+//! The web build: `index.html` picks the day and calls [`run_day`].
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-/// Run the sketch called `name` (`"07"`) with `seed`. Returns false if there is none.
+/// Run day `name` (`"07"`) with `seed`. Returns false if there is none.
 #[wasm_bindgen]
-pub fn run_sketch(name: &str, seed: u32) -> bool {
+pub fn run_day(name: &str, seed: u32) -> bool {
     console_log::init_with_level(log::Level::Warn).ok();
     std::panic::set_hook(Box::new(|info| {
         console_error_panic_hook::hook(info);
         show_message(&info.to_string());
     }));
-    crate::start(name, crate::Options { seed, record: None })
+    let found = crate::days().any(|day| day == name);
+    if found {
+        crate::run(name, crate::Options { seed, record: None });
+    }
+    found
 }
 
 /// The `<canvas id="canvas">` element from `index.html`.

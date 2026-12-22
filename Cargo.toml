@@ -2,7 +2,7 @@
 name = "genuary"
 version = "0.1.0"
 edition = "2021"
-description = "Genuary 2027: one sketch a day, in Rust + wgpu, natively, on the web and on phones."
+description = "Genuary 2027: one SDF a day, in Rust + wgpu, natively, on the web and on phones."
 
 [lib]
 crate-type = ["rlib", "cdylib"]

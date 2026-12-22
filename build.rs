@@ -1,7 +1,6 @@
 //! Resolves `use` imports in every root shader (a `.wgsl` file with an entry
 //! point that no other file imports), validates it with naga, and embeds the
-//! flattened sources (`SHADERS` in `lib.rs`): the web uses them, and natively
-//! they are the fallback when an edited shader doesn't compile.
+//! flattened sources (`SHADERS` in `scene.rs`) for the web.
 
 #[path = "build/shader.rs"]
 mod shader;
@@ -11,7 +10,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 /// Where shaders live, relative to the crate root.
-const DIRS: [&str; 3] = ["shaders", "templates", "days"];
+const DIRS: [&str; 2] = ["shaders", "days"];
 
 fn main() {
     for dir in DIRS {

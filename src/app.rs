@@ -1,5 +1,4 @@
-//! The window, the input and the frame loop. A sketch doesn't see any of this: it gets a
-//! `Context` and its `Frame`.
+//! The window, the input and the frame loop.
 
 use std::sync::Arc;
 
@@ -9,22 +8,25 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Pace};
 use crate::finish::{letterbox, Finish, Out, Params};
-use crate::kit::{texture, usage};
-use crate::{Context, Frame, Sketch, ARTBOARD_FORMAT};
+use crate::gpu::{Gpu, SIZE};
+use crate::scene::{Frame, Scene};
 
-/// How to run a sketch.
+/// Of a recording. Live, every display refresh is a frame.
+pub const FPS: f32 = 60.0;
+
+/// How to run a day.
 #[derive(Clone, Debug)]
 pub struct Options {
     pub seed: u32,
-    /// Natively: record a video instead of running live.
+    /// Natively: record a video, without a window, instead of running live.
     pub record: Option<Record>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Record {
-    /// Seconds; by default one loop, or `Config::seconds`.
+    /// By default one loop: `const LOOP` in the shader.
     pub seconds: Option<f32>,
     /// Sub-frames per frame, added up across the shutter: motion blur. 1 is none.
     pub blur: u32,
@@ -36,22 +38,22 @@ impl Default for Options {
     }
 }
 
-/// With `--blur`, the sub-frames span this much of a frame (180°, as on a film camera).
-#[cfg(not(target_arch = "wasm32"))]
-const SHUTTER: f32 = 0.5;
+impl Default for Record {
+    fn default() -> Self {
+        Self { seconds: None, blur: 1 }
+    }
+}
 
-/// Open a window and run sketch `S`, called `name` (`07`, `particles`).
-pub fn run<S: Sketch>(name: &str, options: Options) {
-    let future = start::<S>(name.to_string(), options);
+/// Run a day (`07`) in a window, or record it.
+pub fn run(day: &str, options: Options) {
+    let future = start(day.to_string(), options);
     #[cfg(not(target_arch = "wasm32"))]
     pollster::block_on(future);
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(future);
 }
 
-type Gpu = (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue);
-
-async fn start<S: Sketch>(name: String, options: Options) {
+async fn start(day: String, options: Options) {
     let instance = wgpu::Instance::default();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -70,80 +72,72 @@ async fn start<S: Sketch>(name: String, options: Options) {
         .await
         .expect("Could not create a GPU device");
 
+    let gpu = Gpu { device, queue };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(record) = &options.record {
+        return crate::record::record(&gpu, &day, options.seed, record);
+    }
+
     let event_loop = EventLoop::new().unwrap();
     #[allow(unused_mut)]
-    let mut runner = Runner::<S> {
-        gpu: Some((instance, adapter, device, queue)),
-        name,
-        options,
+    let mut app = App {
+        setup: Some((instance, adapter, gpu)),
+        day,
+        seed: options.seed,
         state: None,
     };
     #[cfg(not(target_arch = "wasm32"))]
-    event_loop.run_app(&mut runner).unwrap();
+    event_loop.run_app(&mut app).unwrap();
     #[cfg(target_arch = "wasm32")]
-    winit::platform::web::EventLoopExtWebSys::spawn_app(event_loop, runner);
+    winit::platform::web::EventLoopExtWebSys::spawn_app(event_loop, app);
 }
 
-struct Runner<S: Sketch> {
+struct App {
     /// The GPU, until the window exists.
-    gpu: Option<Gpu>,
-    name: String,
-    options: Options,
-    state: Option<State<S>>,
+    setup: Option<(wgpu::Instance, wgpu::Adapter, Gpu)>,
+    day: String,
+    seed: u32,
+    state: Option<State>,
 }
 
-struct State<S: Sketch> {
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    name: String,
+struct State {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
-    ctx: Context,
-    sketch: S,
+    config: wgpu::SurfaceConfiguration,
+    gpu: Gpu,
+    scene: Scene,
+    artboard: wgpu::TextureView,
     finish: Finish,
+    frame: Frame,
+    /// Frames since the start.
+    index: u32,
     clock: Clock,
-    /// The pointer, in window pixels.
-    pointer: Option<[f32; 2]>,
-    down: bool,
+    pace: Pace,
     /// Show what Instagram's grid crops away (`O`).
     overlay: bool,
     #[cfg(not(target_arch = "wasm32"))]
     native: Native,
 }
 
-/// What only runs natively: hot reload, stills and recording.
+/// What only runs natively: hot reload and stills.
 #[cfg(not(target_arch = "wasm32"))]
 struct Native {
+    day: String,
     /// Every shader file, and when it last changed.
     watch: Vec<(String, Option<std::time::SystemTime>)>,
-    readback: crate::record::Readback,
-    recording: Option<Recording>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-struct Recording {
-    video: crate::record::Video,
-    frames: u32,
-    blur: u32,
-    /// Where sub-frames are added up, with `--blur`.
-    sum: crate::Texture,
-}
-
-impl<S: Sketch> ApplicationHandler for Runner<S> {
+impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Some((instance, adapter, device, queue)) = self.gpu.take() else {
+        let Some((instance, adapter, gpu)) = self.setup.take() else {
             return;
         };
-        let config = S::config();
 
         #[allow(unused_mut)]
-        let mut attributes = Window::default_attributes().with_title(format!("genuary {}", self.name));
+        let mut attributes = Window::default_attributes().with_title(format!("genuary {}", self.day));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // At most 800 points on a side: the artboard is scaled down to fit.
-            let scale = (800.0 / config.size[0].max(config.size[1]) as f64).min(1.0);
-            let size = winit::dpi::LogicalSize::new(config.size[0] as f64 * scale, config.size[1] as f64 * scale);
-            attributes = attributes.with_inner_size(size);
+            attributes = attributes.with_inner_size(winit::dpi::LogicalSize::new(800, 800 * SIZE[1] / SIZE[0]));
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -162,7 +156,7 @@ impl<S: Sketch> ApplicationHandler for Runner<S> {
             .find(|format| format.remove_srgb_suffix() == *format)
             .unwrap_or(capabilities.formats[0]);
         let size = window.inner_size();
-        let surface_config = wgpu::SurfaceConfiguration {
+        let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.width.max(1),
@@ -173,66 +167,31 @@ impl<S: Sketch> ApplicationHandler for Runner<S> {
             view_formats: vec![],
             color_space: Default::default(),
         };
-        surface.configure(&device, &surface_config);
+        surface.configure(&gpu.device, &config);
 
-        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("frame"),
-            size: size_of::<Frame>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let artboard = texture(&device, config.size, ARTBOARD_FORMAT, usage(ARTBOARD_FORMAT));
-        let ctx = Context {
-            #[cfg(not(target_arch = "wasm32"))]
-            failed: Default::default(),
-            device,
-            queue,
-            artboard,
-            frame_buffer,
-            frame: Frame {
-                size: config.size.map(|side| side as f32),
-                pointer: [-1.0; 2],
-                seed: self.options.seed,
-                fps: config.fps,
-                duration: config.duration.unwrap_or(0.0),
-                ..Default::default()
-            },
-            config,
-        };
-        ctx.queue.write_buffer(&ctx.frame_buffer, 0, bytemuck::bytes_of(&ctx.frame));
-
-        let finish = Finish::new(&ctx, format);
-        let sketch = S::new(&ctx);
-
+        let pace = Pace::new();
+        let size = pace.size([config.width, config.height]);
+        let scene = Scene::new(&gpu, &self.day, size).unwrap_or_else(|error| panic!("{error}"));
         #[cfg(not(target_arch = "wasm32"))]
         let native = Native {
+            day: self.day.clone(),
             watch: watch(),
-            readback: crate::record::Readback::new(&ctx.device, config.size),
-            recording: self.options.record.as_ref().map(|record| {
-                let seconds = record.seconds.or(config.duration).unwrap_or(config.seconds);
-                let path = std::path::PathBuf::from(format!("out/{}.mp4", self.name));
-                Recording {
-                    video: crate::record::Video::new(&path, config.size, config.fps),
-                    frames: (seconds * config.fps).round() as u32,
-                    blur: record.blur.max(1),
-                    sum: texture(&ctx.device, config.size, ARTBOARD_FORMAT, usage(ARTBOARD_FORMAT)),
-                }
-            }),
         };
 
         window.request_redraw();
         self.state = Some(State {
-            name: self.name.clone(),
+            artboard: gpu.artboard(size),
+            finish: Finish::new(&gpu, format),
+            frame: Frame::new(self.seed, size),
+            index: 0,
+            clock: Clock::new(FPS),
+            pace,
+            overlay: false,
             window,
             surface,
-            surface_config,
-            ctx,
-            sketch,
-            finish,
-            clock: Clock::new(config.fps),
-            pointer: None,
-            down: false,
-            overlay: false,
+            config,
+            gpu,
+            scene,
             #[cfg(not(target_arch = "wasm32"))]
             native,
         });
@@ -245,22 +204,22 @@ impl<S: Sketch> ApplicationHandler for Runner<S> {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                state.surface_config.width = size.width.max(1);
-                state.surface_config.height = size.height.max(1);
-                state.surface.configure(&state.ctx.device, &state.surface_config);
+                state.config.width = size.width.max(1);
+                state.config.height = size.height.max(1);
+                state.surface.configure(&state.gpu.device, &state.config);
                 state.window.request_redraw();
             }
             WindowEvent::Occluded(false) => state.window.request_redraw(),
-            WindowEvent::CursorMoved { position, .. } => state.pointer = Some([position.x as f32, position.y as f32]),
-            WindowEvent::CursorLeft { .. } => state.pointer = None,
+            WindowEvent::CursorMoved { position, .. } => state.point(position),
+            WindowEvent::CursorLeft { .. } => state.frame.pointer = [-1.0; 2],
             WindowEvent::MouseInput {
                 state: button,
                 button: MouseButton::Left,
                 ..
-            } => state.down = button == ElementState::Pressed,
+            } => state.frame.down = (button == ElementState::Pressed) as u32,
             WindowEvent::Touch(touch) => {
-                state.pointer = Some([touch.location.x as f32, touch.location.y as f32]);
-                state.down = matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved);
+                state.point(touch.location);
+                state.frame.down = matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved) as u32;
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -273,16 +232,7 @@ impl<S: Sketch> ApplicationHandler for Runner<S> {
                 ..
             } => state.key(key, event_loop),
             WindowEvent::RedrawRequested => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if state.native.recording.is_some() {
-                    if !state.record_frame() {
-                        event_loop.exit();
-                    }
-                    state.present();
-                    state.window.request_redraw();
-                    return;
-                }
-                state.live_frame();
+                state.live();
                 if state.present() {
                     state.window.request_redraw();
                 }
@@ -292,7 +242,7 @@ impl<S: Sketch> ApplicationHandler for Runner<S> {
     }
 }
 
-impl<S: Sketch> State<S> {
+impl State {
     fn key(&mut self, key: KeyCode, #[allow(unused)] event_loop: &ActiveEventLoop) {
         match key {
             KeyCode::Space => self.clock.paused = !self.clock.paused,
@@ -300,13 +250,11 @@ impl<S: Sketch> State<S> {
                 self.clock.paused = true;
                 self.clock.step = true;
             }
-            KeyCode::Digit0 => self.restart(),
+            KeyCode::Digit0 => self.index = 0,
             KeyCode::KeyN => {
-                self.ctx.frame.seed = self.ctx.frame.seed.wrapping_mul(747796405).wrapping_add(2891336453) >> 12;
+                self.frame.seed = self.frame.seed.wrapping_mul(747796405).wrapping_add(2891336453) >> 12;
                 #[cfg(target_arch = "wasm32")]
-                crate::web::show_seed(self.ctx.frame.seed);
-                log::info!("seed {}", self.ctx.frame.seed);
-                self.restart();
+                crate::web::show_seed(self.frame.seed);
             }
             KeyCode::KeyO => self.overlay = !self.overlay,
             #[cfg(not(target_arch = "wasm32"))]
@@ -317,50 +265,50 @@ impl<S: Sketch> State<S> {
         }
     }
 
-    /// From frame 0, with a new sketch.
-    fn restart(&mut self) {
-        self.ctx.frame.index = 0;
-        self.write_frame(0.0, 1.0 / self.ctx.config.fps);
-        self.sketch = S::new(&self.ctx);
+    /// The pointer is at `position` in the window.
+    fn point(&mut self, position: winit::dpi::PhysicalPosition<f64>) {
+        let [x, y, w, h] = letterbox([self.config.width, self.config.height]);
+        self.frame.pointer = [
+            (position.x as f32 - x) / w * self.frame.size[0],
+            (position.y as f32 - y) / h * self.frame.size[1],
+        ];
     }
 
-    /// Fill in `Frame` for the current index, at `time`, moving on by `dt`.
-    fn write_frame(&mut self, time: f32, dt: f32) {
-        let config = self.ctx.config;
-        let pointer = self.pointer.map(|pointer| {
-            let [x, y, w, h] = letterbox(config.size, [self.surface_config.width, self.surface_config.height]);
-            [(pointer[0] - x) / w * config.size[0] as f32, (pointer[1] - y) / h * config.size[1] as f32]
-        });
-        let frame = &mut self.ctx.frame;
-        frame.time = time;
-        frame.dt = dt;
-        frame.phase = config.duration.map_or(0.0, |duration| (frame.time / duration).fract());
-        frame.pointer = pointer.unwrap_or([-1.0; 2]);
-        frame.down = self.down as u32;
-        self.ctx.queue.write_buffer(&self.ctx.frame_buffer, 0, bytemuck::bytes_of(frame));
-    }
-
-    /// Update and render with the real time since the last refresh, unless paused.
-    fn live_frame(&mut self) {
+    /// Draw the next frame, as much later as the last refresh took, unless paused.
+    fn live(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         self.hot_reload();
         let Some(dt) = self.clock.tick() else {
             return;
         };
-        let time = if self.ctx.frame.index == 0 { 0.0 } else { self.ctx.frame.time + dt };
-        self.write_frame(time, dt);
-        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
-        self.sketch.update(&self.ctx, &mut encoder);
-        self.sketch.render(&self.ctx, &mut encoder);
-        self.ctx.queue.submit([encoder.finish()]);
-        self.ctx.frame.index += 1;
+        self.pace.frame(dt);
+        self.fit();
+        self.frame.time = if self.index == 0 { 0.0 } else { self.frame.time + dt };
+        self.scene.draw(&self.gpu, &self.frame, &self.artboard);
+        self.index += 1;
 
         #[cfg(not(target_arch = "wasm32"))]
-        if self.ctx.frame.index % 15 == 0 || self.clock.paused {
-            let paused = if self.clock.paused { " · paused" } else { "" };
-            let Frame { index, seed, .. } = self.ctx.frame;
-            self.window.set_title(&format!("genuary {} · frame {index} · seed {seed}{paused}", self.name));
+        if self.index % 15 == 0 {
+            let Frame { time, seed, .. } = self.frame;
+            let ms = 1000.0 * dt;
+            self.window
+                .set_title(&format!("genuary {} · {time:.1} s · {ms:.0} ms · seed {seed}", self.native.day));
         }
+    }
+
+    /// Draw as many pixels as the window shows and the device can manage.
+    fn fit(&mut self) {
+        let size = self.pace.size([self.config.width, self.config.height]);
+        let [width, height] = size.map(|side| side as f32);
+        if self.frame.size == [width, height] {
+            return;
+        }
+        let scale = width / self.frame.size[0];
+        self.frame.pointer = self.frame.pointer.map(|p| p * scale);
+        self.frame.size = [width, height];
+        self.artboard = self.gpu.artboard(size);
+        self.scene.resize(&self.gpu, size);
+        log::info!("drawing {width} × {height}");
     }
 
     /// Show the artboard. Returns whether to keep redrawing.
@@ -368,7 +316,7 @@ impl<S: Sketch> State<S> {
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.ctx.device, &self.surface_config);
+                self.surface.configure(&self.gpu.device, &self.config);
                 return true;
             }
             // Hidden: wait for `WindowEvent::Occluded(false)`.
@@ -376,103 +324,39 @@ impl<S: Sketch> State<S> {
             _ => return true,
         };
         let view = texture.texture.create_view(&Default::default());
-        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
         let params = Params {
-            rect: letterbox(self.ctx.config.size, [self.surface_config.width, self.surface_config.height]),
-            gain: 1.0,
+            rect: letterbox([self.config.width, self.config.height]),
             overlay: self.overlay as u32,
-            noise: self.ctx.frame.index,
-            _pad: 0,
-        };
-        self.finish
-            .draw(&self.ctx, &mut encoder, Out::Screen, &self.ctx.artboard.view, &view, params, true);
-        self.ctx.queue.submit([encoder.finish()]);
-        self.window.pre_present_notify();
-        self.ctx.queue.present(texture);
-        true
-    }
-
-    /// The artboard, full size, in 8 bits.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read(&self, source: &wgpu::TextureView, gain: f32) -> Vec<u8> {
-        let [width, height] = self.ctx.config.size;
-        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
-        let params = Params {
-            rect: [0.0, 0.0, width as f32, height as f32],
-            gain,
-            noise: self.ctx.frame.index,
+            noise: self.index,
             ..Default::default()
         };
-        let target = &self.native.readback.target.view;
-        self.finish.draw(&self.ctx, &mut encoder, Out::Still, source, target, params, true);
-        self.ctx.queue.submit([encoder.finish()]);
-        self.native.readback.read(&self.ctx.device, &self.ctx.queue)
+        self.finish.draw(&self.gpu, Out::Screen, &self.artboard, &view, params);
+        self.window.pre_present_notify();
+        self.gpu.queue.present(texture);
+        true
     }
 
     /// `S`: a PNG of the artboard, in `out/`.
     #[cfg(not(target_arch = "wasm32"))]
     fn save_still(&mut self) {
-        let pixels = self.read(&self.ctx.artboard.view, 1.0);
-        let Frame { index, seed, .. } = self.ctx.frame;
-        let path = format!("out/{}-seed{seed}-frame{index}.png", self.name);
-        crate::record::save_still(path.as_ref(), self.ctx.config.size, &pixels);
-    }
-
-    /// One frame of the video. Returns whether there are more.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn record_frame(&mut self) -> bool {
-        let Some(recording) = &self.native.recording else {
-            return false;
+        let Frame { time, seed, .. } = self.frame;
+        let path = format!("out/{}-seed{seed}-{time:.2}s.png", self.native.day);
+        let scale = SIZE[0] as f32 / self.frame.size[0];
+        let frame = Frame {
+            size: SIZE.map(|side| side as f32),
+            pointer: self.frame.pointer.map(|p| p * scale),
+            ..self.frame
         };
-        let (frames, blur) = (recording.frames, recording.blur);
-        if self.ctx.frame.index >= frames {
-            let recording = self.native.recording.take().unwrap();
-            recording.video.finish();
-            return false;
-        }
-        for k in 0..blur {
-            // Exactly 1 / fps per frame, whatever the display does.
-            let fps = self.ctx.config.fps;
-            let time = (self.ctx.frame.index as f32 + SHUTTER * k as f32 / blur as f32) / fps;
-            self.write_frame(time, 1.0 / fps / blur as f32);
-            let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
-            self.sketch.update(&self.ctx, &mut encoder);
-            self.sketch.render(&self.ctx, &mut encoder);
-            if blur > 1 {
-                let sum = &self.native.recording.as_ref().unwrap().sum.view;
-                let [width, height] = self.ctx.config.size;
-                let params = Params {
-                    rect: [0.0, 0.0, width as f32, height as f32],
-                    gain: 1.0,
-                    ..Default::default()
-                };
-                self.finish
-                    .draw(&self.ctx, &mut encoder, Out::Add, &self.ctx.artboard.view, sum, params, k == 0);
+        match Scene::new(&self.gpu, &self.native.day, SIZE) {
+            Ok(scene) => {
+                let pixels = crate::record::Stills::new(&self.gpu).render(&self.gpu, &scene, frame, 1);
+                crate::record::save_still(path.as_ref(), &pixels);
             }
-            self.ctx.queue.submit([encoder.finish()]);
+            Err(error) => log::error!("{error}"),
         }
-
-        let recording = self.native.recording.as_ref().unwrap();
-        let (source, gain) = if blur > 1 {
-            (&recording.sum.view, 1.0 / blur as f32)
-        } else {
-            (&self.ctx.artboard.view, 1.0)
-        };
-        let pixels = self.read(source, gain);
-        let index = self.ctx.frame.index;
-        // The poster for the gallery and the page without WebGPU: the middle of the video.
-        if index == frames / 2 {
-            let path = format!("web/posters/{}.jpg", self.name);
-            crate::record::save_still(path.as_ref(), self.ctx.config.size, &pixels);
-        }
-        self.native.recording.as_mut().unwrap().video.push(&pixels);
-        self.window
-            .set_title(&format!("genuary {} · recording {}/{frames}", self.name, index + 1));
-        self.ctx.frame.index += 1;
-        true
     }
 
-    /// When a shader file changed, make the sketch again. If that fails, log it and keep
+    /// When a shader file changed, make the scene again. If that fails, log it and keep
     /// the one that runs.
     #[cfg(not(target_arch = "wasm32"))]
     fn hot_reload(&mut self) {
@@ -482,16 +366,16 @@ impl<S: Sketch> State<S> {
         }
         self.native.watch = watch;
 
-        self.ctx.failed.set(false);
-        let scope = self.ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let sketch = S::new(&self.ctx);
-        let error = pollster::block_on(scope.pop());
-        if let Some(error) = error {
-            log::error!("{error}");
-        } else if !self.ctx.failed.get() {
-            let old = std::mem::replace(&mut self.sketch, sketch);
-            self.sketch.reloaded(&self.ctx, old);
-            log::info!("reloaded");
+        let scope = self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let size = self.frame.size.map(|side| side as u32);
+        let scene = Scene::new(&self.gpu, &self.native.day, size);
+        match (scene, pollster::block_on(scope.pop())) {
+            (Ok(scene), None) => {
+                self.scene = scene;
+                log::info!("reloaded");
+            }
+            (Err(error), _) => log::error!("{error}"),
+            (_, Some(error)) => log::error!("{error}"),
         }
     }
 }
@@ -502,7 +386,7 @@ impl<S: Sketch> State<S> {
 fn watch() -> Vec<(String, Option<std::time::SystemTime>)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for dir in ["shaders", "templates", "days"] {
+    for dir in ["shaders", "days"] {
         crate::shader::collect(root, dir.as_ref(), &mut files);
     }
     files.sort();

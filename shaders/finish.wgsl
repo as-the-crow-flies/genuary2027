@@ -1,5 +1,5 @@
 // The way out of the artboard: to the screen (letterboxed), to 8 bits for a PNG or the
-// video, or added up for motion blur. Used by the kit (src/finish.rs), not by sketches.
+// video, or added up for motion blur. Used by src/finish.rs, not by days.
 use fullscreen;
 
 struct Params {

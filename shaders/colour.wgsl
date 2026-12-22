@@ -1,4 +1,4 @@
-// Colour. Everything on the artboard is linear; the kit encodes sRGB at the end.
+// Colour. Everything on the artboard is linear; finish.wgsl encodes sRGB at the end.
 
 // From sRGB (as colour pickers give it) to linear.
 fn linear(srgb: vec3f) -> vec3f {
