@@ -353,16 +353,16 @@ fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> Shaded {
     sum.diffuse += diffuse * sky(n);
     sum.gloss += gloss_sky(max(dot(n, v), 0.0), s.roughness, head_on) * mix(sky(mirror), sky(n), s.roughness);
 
-    let sun = sun();
-    let towards = normalize(sun.towards);
-    if (any(sun.colour > vec3f(0.0)) && (soft || dot(n, towards) > 0.0)) {
-        let light = arrives(start, towards, sun.size, FAR, soft);
-        let arriving = sun.colour * max(dot(n, towards), 0.0);
+    let sunlight = sun();
+    let towards = normalize(sunlight.towards);
+    if (any(sunlight.colour > vec3f(0.0)) && (soft || dot(n, towards) > 0.0)) {
+        let light = arrives(start, towards, sunlight.size, FAR, soft);
+        let arriving = sunlight.colour * max(dot(n, towards), 0.0);
         sum.diffuse += arriving * light.straight * diffuse;
         // The gloss shows a sun of this size.
-        sum.gloss += sun.colour * light.straight
-                   * PI * gloss(n, v, towards, min(alpha + 0.5 * sun.size, 1.0), head_on);
-        if (soft) { sum.diffuse += sun.colour * light.broad * backlight(n, towards); }
+        sum.gloss += sunlight.colour * light.straight
+                   * PI * gloss(n, v, towards, min(alpha + 0.5 * sunlight.size, 1.0), head_on);
+        if (soft) { sum.diffuse += sunlight.colour * light.broad * backlight(n, towards); }
         sum.direct += brightness(arriving * light.straight);
         sum.possible += brightness(arriving);
     }
@@ -494,9 +494,9 @@ fn trace(camera: vec3f, towards: vec3f, start: f32) -> Visible {
         let t = hit.surface;
         var p = eye + t * ray;
         let s = seen(eye + hit.inside * ray);
-        let slope = slope(p, 0.5 * tolerance(before + t));
-        let n = normalize(slope.xyz);
-        p -= slope.w / max(length(slope.xyz), 0.1) * n; // the last bit: onto the surface
+        let change = slope(p, 0.5 * tolerance(before + t));
+        let n = normalize(change.xyz);
+        p -= change.w / max(length(change.xyz), 0.1) * n; // the last bit: onto the surface
 
         if (inside) {
             through *= pow(medium.colour, vec3f(t / medium.depth));
@@ -561,12 +561,12 @@ fn trace(camera: vec3f, towards: vec3f, start: f32) -> Visible {
 
 // The ray through a pixel.
 fn ray_at(position: vec2f) -> vec3f {
-    let camera = camera();
-    let forward = normalize(camera.focus - camera.eye);
+    let view = camera();
+    let forward = normalize(view.focus - view.eye);
     let right = normalize(cross(forward, vec3f(0.0, 1.0, 0.0)));
     let up = cross(right, forward);
     let uv = centred(position);
-    return normalize(uv.x * right + uv.y * up + camera.zoom * forward);
+    return normalize(uv.x * right + uv.y * up + view.zoom * forward);
 }
 
 // What is at a pixel of the picture.

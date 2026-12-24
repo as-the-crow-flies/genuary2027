@@ -74,6 +74,8 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - `Frame` in `src/scene.rs` and `shaders/frame.wgsl` must match.
 - Pipelines use layouts from the shader (`layout: None`): a bind group lists exactly the
   bindings that the entry point uses, or wgpu panics.
+- Safari is stricter than Chrome: no `let sun = sun();` (the build checks it), and it ignores `<base>` for an `import`
+  in a page. Chrome doesn't show either, so test the web in Safari too.
 - WGSL has many reserved words (`target` among them): build.rs reports them at the file and line.
 - Comments say why, and what a value means. Keep them short.
 - Test natively with `--record 0.1`: it is headless, so no window gets in the way (also writes the middle frame to `web/posters/`), and on

@@ -173,6 +173,24 @@ impl Flat {
             )
         })?;
 
+        self.check_for_safari()
+    }
+
+    /// `let sun = sun();` is fine in WGSL, but Safari can't find the function then.
+    fn check_for_safari(&self) -> Result<(), String> {
+        let mut start = 0;
+        for line in self.source.split_inclusive('\n') {
+            let words = line.trim_start().strip_prefix("let ").or(line.trim_start().strip_prefix("var "));
+            if let Some((name, value)) = words.and_then(|words| words.split_once('=')) {
+                let name = name.split(':').next().unwrap().trim();
+                if value.trim_start().strip_prefix(name).is_some_and(|rest| rest.starts_with('(')) {
+                    let span = naga::Span::new(start, start + line.trim_end().len() as u32);
+                    let label = format!("give the variable another name than `{name}`");
+                    return Err(self.report("Safari doesn't run this", [(span, label)].into_iter(), std::iter::empty()));
+                }
+            }
+            start += line.len() as u32;
+        }
         Ok(())
     }
 

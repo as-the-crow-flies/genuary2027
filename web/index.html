@@ -116,7 +116,8 @@
 
         async function live() {
             $("canvas").hidden = false;
-            const wasm = await import("./pkg/genuary.js");
+            // The full address: Safari ignores <base> for an import.
+            const wasm = await import(new URL("pkg/genuary.js", document.baseURI));
             await wasm.default();
             if (!wasm.run_day(name, Number(params.get("seed") ?? 1))) {
                 $("message").textContent = `There is no day ${name}.`;
