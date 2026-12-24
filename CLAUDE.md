@@ -17,10 +17,10 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - **No UI** for the art (the web page has a title and links beside it). Every knob is a constant in a shader; hot reload is the slider.
 - **One artboard.** 1080 × 1080 (`SIZE` in `src/gpu.rs`), `rgba16float`, linear colour.
   Screen, PNG and video are made from it by `shaders/finish.wgsl`.
-- **Time is seconds, not frames.** Live: `frame.time` adds the real time between display
+- **Time is seconds, not frames.** Live: `FRAME.time` adds the real time between display
   refreshes (capped at 0.1 s). Recording: exactly 1/60 s per frame.
 - **Speedy, for phones.** Live resolution follows the device (`Pace`), so never count on 1080
-  pixels: use `centred` and `frame.size`. Time changes to `render.wgsl` before and after;
+  pixels: use `centred` and `FRAME.size`. Time changes to `render.wgsl` before and after;
   `--record 0.1 --blur 64` minus `--blur 8` times the GPU, without a window.
 - **Portable.** `Limits::default()` (WebGPU's), natively too.
 
@@ -31,18 +31,20 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   `paint`. It is only validated through a day.
 - `src/scene.rs` reads the line `const LOOP: f32 = 8.0;` as text, for the length of a recording.
 - The first line of a day, `// 07 · Title`, is its title in the gallery.
-- Anti-aliasing is in `second_pass` in `shaders/render.wgsl`: more rays where the first
-  pass shows contrast. No jitter between frames (it shimmers) and no coverage from distances (it
+- Anti-aliasing is in `smooth_pass` in `shaders/render.wgsl`: more rays where the
+  painted picture shows contrast. No jitter between frames (it shimmers) and no coverage from distances (it
   only knows outlines): both were tried.
-- `paint` gets the `Surface` itself, and runs for every ray. Nothing but its colour is stored, as
-  phones are short of memory bandwidth: no G-buffer, no look at neighbours (there was an `ink`, it went).
-- Nothing hidden in a day: states, `frame`, `pointed` and `picture` are arguments. The bindings behind them
-  (`frame_now`, `state_now`, `painted`) are for the kit only, through `scene_now`, `light_now` and `sky_now`.
-- `update_pass` writes `state_next`, which is copied to `state_now`, as `pointed` is found with the old one.
-  Every pass binds `state_now`, used or not (`_ = &state_now`).
-- An array in the state: in `scene`, write out `state.balls[0]`, `[1]`, ... A loop over it copies the whole
-  state at every step, and was 60% slower; written out it costs nothing. In an update a loop is fine.
-  Collect distances (`min`), not `Surface`s, and skip what is empty.
+- Three passes: `look_pass` stores what a pixel sees (`Visible`), `paint_pass` paints it, `smooth_pass` looks and paints
+  again at edges. `paint` reads `SURFACE`, or any pixel with `surface_at`.
+- Phones are short of memory bandwidth, so store little: three textures, 24 bytes per pixel. What follows from
+  the pixel (`ray`, `position`) is worked out again. The distance is in two parts, as 16 bits are too coarse.
+- `Surface` is what `scene` returns, and is copied at every step: nothing for `paint` goes in there.
+- What a day reads besides its arguments is global and in capitals, so it isn't taken for a local: `FRAME`,
+  `SCENE_STATE`, `SURFACE`. `painted`, `ahead` and the stored textures are for the kit only.
+- The state is only changed by returning the next one. `update_pass` writes `state_next`, which is copied to
+  `SCENE_STATE`. Every pass binds that, used or not (`_ = &SCENE_STATE`).
+- Don't hand a state with an array to `scene` as an argument: it is copied at every step, and was 60% slower.
+- A loop in `scene` runs at every step: collect distances (`min`), not `Surface`s, and skip what is empty.
 - `union` is a reserved word in WGSL, so operations are `op_...`. Shapes are `sdf_...` and materials
   `mat_...`, so a day can call its own things `box` or `glass`. Arguments: what stays comes first.
 - `scene` has no lights in it, so they cast no shadow; `seen` has both. A light is only its distance,
@@ -53,7 +55,10 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - `natural` must keep giving the physical picture: compare day 00 before and after.
 - Dense patterns are slow: each dot is an edge that asks for more rays.
 - `shaders/sound.wgsl` assumes nothing about what drives a sound: clicks, strings and scales are the
-  day's own. `sound_pass` works on a copy of `kept`: changing storage sample by sample goes wrong on Metal.
+  day's own. It keeps nothing from sample to sample.
+- One time for picture and sound: `Together` in `src/clock.rs` never makes sound beyond the next picture, or
+  what that adds to the scene would miss its start. `since` adds small differences: in `f32`, seconds alone
+  are too coarse for sound after a minute.
 - Only one picture is with the GPU at a time (`busy` in `src/app.rs`): sound waits behind them all.
   Test at 120 Hz: at 60 Hz it doesn't show.
 - A day has sound when a line starts with `fn sound(` (`src/scene.rs`, `web/build.sh`).

@@ -9,12 +9,20 @@ struct Frame {
     dt: f32,         // seconds since the last picture, for `update_scene`
 }
 
-// For the kit: a day's functions get it as `frame`.
-@group(0) @binding(0) var<uniform> frame_now: Frame;
+// Global, so it can be read everywhere.
+@group(0) @binding(0) var<uniform> FRAME: Frame;
+
+// How long ago that was, in seconds; negative if it is still to come. The same in a picture and in a
+// sound, so both can follow what is in the state.
+fn since(time: f32) -> f32 {
+    return FRAME.time - time + ahead;
+}
+
+var<private> ahead: f32; // for the kit: from FRAME.time to the sample a sound is at; 0 in a picture
 
 // Pixels to centred coordinates: y up, the short side from -1 to 1.
 fn centred(position: vec2f) -> vec2f {
-    return vec2f(1.0, -1.0) * (2.0 * position - frame_now.size) / min(frame_now.size.x, frame_now.size.y);
+    return vec2f(1.0, -1.0) * (2.0 * position - FRAME.size) / min(FRAME.size.x, FRAME.size.y);
 }
 
 // 0 to 1 over the day's LOOP, and as an angle: whole multiples of it loop seamlessly.

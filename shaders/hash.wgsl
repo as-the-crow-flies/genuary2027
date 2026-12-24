@@ -1,5 +1,5 @@
 // Random numbers from hashes. Seed with what should differ, e.g.
-//   hash(index ^ hash(frame.seed))  or  hash2(vec2u(position.xy) + frame.seed)
+//   hash(index ^ hash(FRAME.seed))  or  hash2(vec2u(position.xy) + FRAME.seed)
 
 // PCG hash: a well-mixed u32 from a u32.
 fn hash(x: u32) -> u32 {
@@ -39,6 +39,29 @@ fn random3(seed: u32) -> vec3f {
 // Normally distributed, with mean 0 and deviation 1 (Box-Muller), from two in [0, 1).
 fn gaussian(u: vec2f) -> f32 {
     return sqrt(-2.0 * log(1.0 - u.x)) * cos(6.28318530718 * u.y);
+}
+
+// The time until something that happens once per second on average: mostly short, sometimes long.
+// For another mean, multiply.
+fn random_exponential(seed: u32) -> f32 {
+    return -log(1.0 - random(seed));
+}
+
+// Always positive, with mean and variance `shape`: at 1 it is exponential, higher is more like a bell.
+// For another mean, multiply. (Marsaglia and Tsang 2000: nearly always right the first time.)
+fn random_gamma(seed: u32, shape: f32) -> f32 {
+    let d = select(shape, shape + 1.0, shape < 1.0) - 1.0 / 3.0; // below 1: as one higher, made smaller
+    let state = hash(seed);
+    let smaller = select(1.0, pow(1.0 - unit(state), 1.0 / shape), shape < 1.0);
+    for (var i = 0u; i < 8u; i++) {
+        let u = random3(state + i);
+        let x = gaussian(u.xy);
+        let v = pow(max(1.0 + x / sqrt(9.0 * d), 0.0), 3.0);
+        if (v > 0.0 && log(1.0 - u.z) < 0.5 * x * x + d * (1.0 - v + log(v))) {
+            return d * v * smaller;
+        }
+    }
+    return d * smaller;
 }
 
 // A point in the unit disc, evenly spread.

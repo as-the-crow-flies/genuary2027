@@ -54,8 +54,6 @@ export const on = () => audio?.state === "running" && node !== undefined;
 
 export const now = () => Math.round(audio.currentTime * RATE);
 
-export const delay = () => ((audio.baseLatency || 0) + (audio.outputLatency || 0)) * RATE;
-
 // `samples` looks into the memory of the wasm: copy it.
 export function play(at, samples) {
     const copy = samples.slice();

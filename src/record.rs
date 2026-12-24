@@ -23,8 +23,9 @@ pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
     let frames = (record.seconds.unwrap_or(scene.seconds) * FPS).round() as u32;
     for index in 0..frames {
         let time = index as f32 / FPS;
-        video.sound.extend(hear(gpu, &scene, seed, index));
         let pixels = stills.render(gpu, &scene, Frame { time, ..Frame::new(seed, SIZE) }, record.blur.max(1));
+        // After the picture: what that added to the scene can be heard from here on.
+        video.sound.extend(hear(gpu, &scene, seed, index));
         if index == frames / 2 {
             save_still(format!("web/posters/{day}.jpg").as_ref(), &pixels);
         }
@@ -36,8 +37,8 @@ pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
 /// The samples during frame `index`, waiting for the GPU. None for a day without sound.
 fn hear(gpu: &Gpu, scene: &Scene, seed: u32, index: u32) -> Vec<f32> {
     let count = RATE / FPS as u32;
-    let block = Listen { start: index * count, count, ..Default::default() };
     let frame = Frame { time: index as f32 / FPS, ..Frame::new(seed, SIZE) };
+    let block = Listen::new(index * count, count, frame.time);
     let heard = Arc::new(Mutex::new(Vec::new()));
     let copy = heard.clone();
     scene.listen(gpu, &frame, block, move |samples| copy.lock().unwrap().extend_from_slice(samples));

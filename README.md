@@ -26,40 +26,43 @@ const LIGHTS: u32 = 1u;
 
 struct SceneState { clicks: u32 } // what to remember: see below
 
-fn update_scene(state: SceneState, frame: Frame, pointed: Surface) -> SceneState {
-    return state;
+fn update_scene() -> SceneState {
+    return SCENE_STATE;
 }
 
-fn camera(state: SceneState, frame: Frame) -> Camera {
+fn camera() -> Camera {
     return Camera(vec3f(0.0, 1.5, 6.0), vec3f(0.0, 0.7, 0.0), 2.0);
 }
 
-fn sun(state: SceneState, frame: Frame) -> Sun { // black: none
+fn sun() -> Sun { // black: none
     return Sun(vec3f(-0.7, 0.6, 0.5), vec3f(1.0, 0.8, 0.6), 0.05);
 }
 
-fn sky(ray: vec3f, state: SceneState, frame: Frame) -> vec3f {
+fn sky(ray: vec3f) -> vec3f {
     return vec3f(0.03, 0.04, 0.08);
 }
 
-fn scene(p: vec3f, state: SceneState, frame: Frame) -> Surface {
+fn scene(p: vec3f) -> Surface {
     let floor = mat_surface(p.y, vec3f(0.4), 0.5, 0.0); // distance, colour, roughness, metal
-    let up = vec3f(0.0, 0.9 + 0.2 * sin(turn(frame.time)), 0.0); // `turn` goes round once in a LOOP
+    let up = vec3f(0.0, 0.9 + 0.2 * sin(turn(FRAME.time)), 0.0); // `turn` goes round once in a LOOP
     let gold = mat_surface(sdf_sphere(p - up, 0.7), vec3f(1.0, 0.7, 0.3), 0.2, 1.0);
     return op_union(floor, gold);
 }
 
-fn lights(p: vec3f, i: u32, state: SceneState, frame: Frame) -> Light { // any shape: distance, size, colour
+fn lights(p: vec3f, i: u32) -> Light { // any shape: distance, size, colour
     return Light(sdf_torus(p - vec3f(0.0, 2.5, 0.0), 0.8, 0.03), 0.15, 20.0 * vec3f(1.0, 0.3, 0.2));
 }
 
-fn paint(s: Surface, state: SceneState, frame: Frame) -> vec3f {
-    return natural(s);
+fn paint() -> vec3f {
+    return natural(SURFACE);
 }
 ```
 
-What a function works with is in its arguments: what it is about first, then the day's `state`, and `frame`: the
-time, the pointer and so on, in [`shaders/frame.wgsl`](shaders/frame.wgsl).
+What a day can read, besides its arguments, is in capitals:
+
+- `FRAME`: the time, the pointer and so on, in [`shaders/frame.wgsl`](shaders/frame.wgsl).
+- `SCENE_STATE`: what the day [remembers](#remember).
+- `SURFACE`: what is at this pixel, in `paint`, or under the pointer, in `update_scene`.
 
 ## Shapes
 
@@ -81,31 +84,25 @@ distances there are `min`, `max` and `smooth_min`.
 
 ## Remember
 
-The scene and the sound each have a state. An update gets the old one and returns the next:
-
-| State | Update | When | Goes to |
-|---|---|---|---|
-| `SceneState` | `update_scene` | before every picture | `camera`, `sun`, `sky`, `scene`, `lights`, `paint`, `update_sound` |
-| `SoundState` | `update_sound` | before every sample | `sound` |
-
-What is in them is up to the day, and they start as zeros.
+A day has a state, `SCENE_STATE`, and `update_scene` returns the next one before every picture. What is in it is
+up to the day, and it starts as zeros. Everything can read it, `sound` too.
 
 ```wgsl
 struct SceneState { clicks: u32, red: u32 }
 
-fn update_scene(state: SceneState, frame: Frame, pointed: Surface) -> SceneState {
-    var next = state;
-    if (frame.clicks != state.clicks) { // a click
-        next.clicks = frame.clicks;
-        if (pointed.id == 1.0) { next.red = 1u - state.red; } // on what has tag 1
+fn update_scene() -> SceneState {
+    var next = SCENE_STATE;
+    if (FRAME.clicks != SCENE_STATE.clicks) { // a click
+        next.clicks = FRAME.clicks;
+        if (SURFACE.id == 1.0) { next.red = 1u - SCENE_STATE.red; } // on what has tag 1
     }
     return next;
 }
 ```
 
-`pointed` is the `Surface` under the pointer, with its `id`, `position` and `normal`: enough to change a thing or
-to put one on it, as the template does. Use `frame.dt` to move things. In
-`scene`, write out an array in the state (`state.balls[0]`, `[1]`, ...): a loop over it is slow there. `0` starts again, and so does saving a shader.
+Here `SURFACE` is what is under the pointer, with its `id`, `position` and `normal`: enough to change a thing or
+to put one on it, as the template does. Use `FRAME.dt` to move things.
+`0` starts again, and so does saving a shader.
 
 ## Paint
 
@@ -114,14 +111,15 @@ colour:
 
 ```wgsl
 // Toon: flat steps of light.
-fn paint(s: Surface, state: SceneState, frame: Frame) -> vec3f {
-    return tonemap(fogged(s.colour * bands(s.light, 4.0) + s.gloss, s));
+fn paint() -> vec3f {
+    return tonemap(bands(SURFACE.colour, 4.0));
 }
 ```
 
-- It gets the `Surface` that `scene` returned, with what the renderer found out: `pixel`,
-  `position`, `normal`, `light`, `shadow`, `gloss`, `fog` and more. `Surface` in
-  `shaders/render.wgsl` lists them. `distance` is now from the camera.
+- `SURFACE` is what the camera sees at this pixel: `colour` (how it really looks), `gloss`, `shadow`, `position`,
+  `distance`, `normal`, `ray`, `id` and `pixel`. `Visible` in `shaders/render.wgsl` says what they are.
+- **`surface_at(pixel)`** is the same for another pixel, to outline, blur or bend the picture:
+  `surface_at(SURFACE.pixel + vec2f(4.0, 0.0)).colour`. It takes the nearest one.
 - What it draws gets anti-aliased.
 - **`tag(surface, 1.0)`** in `scene` gives a thing an `id`, to paint it by. The rest is 0, the
   lights and the sky are -1.
@@ -135,33 +133,22 @@ fn paint(s: Surface, state: SceneState, frame: Frame) -> vec3f {
 `use sound;` and say where the speakers are at time `t`:
 
 ```wgsl
-struct SoundState { clicks: u32, age: u32 } // what to remember
-
-fn update_sound(state: SoundState, scene: SceneState, frame: Frame, picture: texture_2d<f32>) -> SoundState {
-    var next = state;
-    next.age++; // in samples
-    if (frame.clicks != state.clicks) { // a click
-        next.clicks = frame.clicks;
-        next.age = 0u;
-    }
-    return next;
-}
-
-fn sound(t: f32, state: SoundState) -> vec2f { // left and right, -1 to 1
-    let age = f32(state.age) / RATE;
+fn sound(t: f32) -> vec2f { // left and right, -1 to 1
     let hum = 0.1 * sine(110.0 * t);
-    let beep = 0.3 * sine(440.0 * age) * exp(-5.0 * age);
+    let age = since(SCENE_STATE.clicked); // seconds since a click, if `update_scene` keeps its FRAME.time
+    let beep = select(0.0, 0.3 * sine(440.0 * age) * exp(-5.0 * age), age > 0.0);
     return vec2f(hum + beep); // sounds at once: add them
 }
 ```
 
 - `t` goes from 0 to `LOOP`, and then from 0 again. It runs on the GPU and reloads when you save.
-- Anything can drive it: the time, the `scene`, the pointer, or the last `picture`, with
-  `colour_at(picture, frame.pointer)`. The template plucks a string where you click.
-- `update_sound` runs for every sample, so a filter can be kept in the state too.
+- Picture and sound share one time: `since(time)` is how many seconds ago that was, in `scene` and in `sound`
+  alike. So what is in `SCENE_STATE` can be seen and heard, like the ripples in the template. In a sound it can
+  be negative for a moment: still to come. Don't use `FRAME.time` there, that is the last picture's.
+- `sound` remembers nothing itself: every sample follows from the time and the state.
 - Natively it plays at once. On the web it is off until you press the icon: browsers want that.
-- A click is heard after about 80 ms (`AHEAD` in `src/app.rs`), and what the speaker adds:
-  bluetooth is often 200 ms. The picture waits for the sound, so they stay together.
+- All sound is heard about 80 ms after its picture (`AHEAD` in `src/clock.rs`), and what the speaker adds:
+  bluetooth is often 200 ms. A recording is exact.
 
 ## Light
 
@@ -199,7 +186,7 @@ are within about 0.06 (of 1) of a random walk of light, thin sheets within about
 | `N` | New seed (shown in the title; on the web it goes in the address, `?seed=`) |
 | `S` | Save a PNG of the artboard at full size in `out/` (native) |
 | `O` | Dim what Instagram's 3:4 profile grid crops away |
-| Mouse, finger | `frame.pointer`, `frame.down` while pressed, and `frame.clicks` |
+| Mouse, finger | `FRAME.pointer`, `FRAME.down` while pressed, and `FRAME.clicks` |
 
 `--record [seconds]` records one loop (`const LOOP`) at exactly 60 fps, without a
 window, as H.264 (with AAC sound) for Instagram. `--blur 8` adds up 8 sub-frames per frame across a 180° shutter: motion blur.
@@ -228,7 +215,7 @@ poster. The wasm is about 180 KB gzipped.
   the device makes 60 fps (`Pace` in `src/clock.rs`), so phones keep up. Stills and video are
   always 1080 × 1080. What costs time is shadows: a march per light per pixel. Fewer lights,
   and a `scene` with fewer shapes, are what makes a day fast.
-- **Time.** Live, `frame.time` moves on by the real time between display refreshes, at any
+- **Time.** Live, `FRAME.time` moves on by the real time between display refreshes, at any
   refresh rate. A recording steps exactly 1/60 s per frame.
 - **Portable.** The device asks for WebGPU's default limits, natively too: what runs on
   the Mac runs on a phone.
@@ -244,7 +231,7 @@ poster. The wasm is about 180 KB gzipped.
 | `days/` | The days; `00.wgsl` is the template |
 | `shaders/render.wgsl` | March, materials, glass, lights, shadows, fog |
 | `shaders/paint.wgsl` | For `paint`: natural, toon, halftone |
-| `shaders/sound.wgsl` | Runs a day's `update_sound` and `sound` |
+| `shaders/sound.wgsl` | Runs a day's `sound` |
 | `shaders/sdf.wgsl` | Shapes, and operations on them |
 | `shaders/` | Also `frame`, `colour`, and `hash` and `noise` to `use` when needed |
 | `src/scene.rs` | A day's pipeline, `Frame`, loading shaders |

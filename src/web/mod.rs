@@ -53,7 +53,6 @@ mod speaker {
         pub fn toggle();
         pub fn on() -> bool;
         pub fn now() -> f64;
-        pub fn delay() -> f64;
         pub fn play(at: f64, samples: &[f32]);
     }
 }
@@ -73,10 +72,6 @@ impl Speaker {
 
     pub fn now(&self) -> f64 {
         speaker::now()
-    }
-
-    pub fn delay(&self) -> f64 {
-        speaker::delay()
     }
 
     pub fn player(&self) -> impl FnOnce(f64, &[f32]) {

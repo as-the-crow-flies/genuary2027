@@ -9,11 +9,10 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::clock::{Clock, Pace};
+use crate::clock::{Clock, Pace, Together};
 use crate::finish::{letterbox, Finish, Out, Params};
 use crate::gpu::{Gpu, SIZE};
 use crate::scene::{Frame, Scene};
-use crate::sound::{Listen, MAX, RATE};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::speaker::Speaker;
 #[cfg(target_arch = "wasm32")]
@@ -21,10 +20,6 @@ use crate::web::Speaker;
 
 /// Of a recording. Live, every display refresh is a frame.
 pub const FPS: f32 = 60.0;
-
-/// How much sound is made ahead, in seconds. A click is heard this much later (and what the
-/// output adds); when the GPU stalls for longer, the sound has a gap.
-const AHEAD: f64 = 0.08;
 
 /// How to run a day.
 #[derive(Clone, Debug)]
@@ -126,9 +121,8 @@ struct State {
     /// The GPU is at work on a picture. Only one at a time: the sound would wait behind them all.
     busy: Arc<AtomicBool>,
     speaker: Speaker,
-    /// While it plays: the number of the next sample for the speaker, and what to add for its
-    /// number since the day began.
-    playing: Option<(f64, f64)>,
+    /// While it plays.
+    playing: Option<Together>,
     /// Show what Instagram's grid crops away (`O`).
     overlay: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -311,32 +305,24 @@ impl State {
         self.frame.down = down as u32;
     }
 
-    /// Keep `AHEAD` of sound ready.
+    /// Keep some sound ready.
     fn sing(&mut self) {
         if !self.scene.has_sound() || !self.speaker.on() || self.clock.paused {
             self.playing = None;
             return;
         }
         let now = self.speaker.now().ceil();
-        let rate = RATE as f64;
-        let (next, since) = match self.playing {
-            Some((next, since)) if next >= now => (next, since),
-            // From the start, or after a gap: go on where the picture is.
-            _ => {
-                let next = now + (0.5 * AHEAD * rate).round();
-                (next, (self.frame.time as f64 * rate).round() - next)
-            }
+        // From the start, or after a gap: go on where the picture is.
+        let mut playing = match self.playing {
+            Some(playing) if playing.next >= now => playing,
+            _ => Together::start(now, self.frame.time),
         };
-        let count = (now + (AHEAD * rate).round() - next).clamp(0.0, MAX as f64);
-        self.playing = Some((next + count, since));
-        if count == 0.0 {
+        let next = playing.next;
+        let block = playing.block(now, self.frame.time, self.clock.waited());
+        self.playing = Some(playing);
+        if block.count == 0 {
             return;
         }
-        let block = Listen {
-            start: (next + since) as u32,
-            count: count as u32,
-            _pad: [0; 2],
-        };
         let play = self.speaker.player();
         self.scene.listen(&self.gpu, &self.frame, block, move |samples| play(next, samples));
     }
@@ -359,10 +345,8 @@ impl State {
         };
         self.pace.frame(dt);
         self.fit();
-        if let Some((_, since)) = self.playing {
-            // Drift towards what is heard now, too little to see.
-            let heard = (self.speaker.now() - self.speaker.delay() + since) / RATE as f64;
-            dt += (0.05 * (heard - self.frame.time as f64 - dt as f64) as f32).clamp(-0.2 * dt, 0.2 * dt);
+        if let Some(playing) = self.playing {
+            dt = playing.drift(self.speaker.now(), self.frame.time, dt);
         }
         self.frame.time = if self.index == 0 { 0.0 } else { self.frame.time + dt };
         self.scene.draw(&self.gpu, &self.frame, &self.artboard);

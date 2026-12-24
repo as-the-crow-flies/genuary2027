@@ -1,119 +1,137 @@
-// 00 · template
 use render;
 use sound;
+use hash;
+use colour;
 
 const LOOP: f32 = 8.0;
-const FOG: f32 = 0.05;
-const LIGHTS: u32 = 2u;
+const FOG: f32 = 0.00;
+const LIGHTS: u32 = 0u;
 
-fn camera(state: SceneState, frame: Frame) -> Camera {
-    return Camera(vec3f(1.2, 1.5, 6.5), vec3f(0.0, 0.75, 0.0), 2.2);
+fn camera() -> Camera {
+    return Camera(vec3f(0.0, 5.0, 4.0), vec3f(0.0, 0.0, 0.0), 1.0);
 }
 
-fn sun(state: SceneState, frame: Frame) -> Sun {
-    return Sun(vec3f(-0.7, 0.6, 0.5), 0.5 * vec3f(1.0, 0.75, 0.55), 0.08);
+fn sun() -> Sun {
+    return Sun(normalize(vec3f(0.2, 0.6, -0.4)), 0.5 * vec3f(1.0, 0.75, 0.55), 0.1);
 }
 
-fn sky(ray: vec3f, state: SceneState, frame: Frame) -> vec3f {
+fn sky(ray: vec3f) -> vec3f {
     return mix(vec3f(0.07, 0.06, 0.08), vec3f(0.02, 0.04, 0.09), smoothstep(-0.2, 0.6, ray.y));
 }
 
-fn paint(s: Surface, state: SceneState, frame: Frame) -> vec3f {
-    return natural(s);
+fn paint() -> vec3f {
+    let r = refract(SURFACE.ray, SURFACE.normal, 0.5);
+    let factor = saturate(1.0 - dot(r, vec3f(0.0, -1.0, 1.0)));
+    let color = from_oklch(vec3f(
+        (0.5 + 0.5 * SURFACE.shadow) * factor,
+        0.2 * (1.0 - 0.5 * factor),
+        0.9 * PI + 2.5 * PI * factor));
+
+    return mix_oklab(color, vec3f(1.0), length(SURFACE.gloss));
+
+    // return vec3f(SURFACE.position.xz, 0.0);
 }
 
-// The last four balls you dropped.
+struct Ripple {
+    position: vec2f,
+    time: f32,
+}
+
+fn ripple_amplitude(ripple: Ripple) -> f32 {
+    return 0.5 + 0.5 * random(u32(ripple.time * 1231239.0));
+}
+
+fn ripple_pitch(ripple: Ripple) -> f32 {
+    return 1.0 + 2.0 * random(u32(ripple.time * 23489237.0));
+}
+
+
 struct SceneState {
     clicks: u32,
-    balls: array<vec4f, 4>, // where, and the radius: 0 for none
+    ripple: u32,
+    ripples: array<Ripple, 8>,
 }
 
-fn update_scene(state: SceneState, frame: Frame, pointed: Surface) -> SceneState {
-    var next = state;
-    for (var i = 0u; i < 4u; i++) {
-        if (state.balls[i].w > 0.0) { next.balls[i].w = min(state.balls[i].w + 0.5 * frame.dt, 0.15); } // grows
+fn update_scene() -> SceneState {
+    var next = SCENE_STATE;
+    if (FRAME.clicks != SCENE_STATE.clicks) {
+        next.clicks = FRAME.clicks;
+        next.ripple += 1;
+        next.ripples[next.ripple % 8u] = Ripple(SURFACE.position.xz, FRAME.time + 0.3);
     }
-    if (frame.clicks != state.clicks) {
-        next.clicks = frame.clicks;
-        next.balls[frame.clicks % 4u] = vec4f(pointed.position + 0.15 * pointed.normal, 0.01);
-    }
-    return next;
-}
-
-fn scene(p: vec3f, state: SceneState, frame: Frame) -> Surface {
-    let floor = mat_surface(p.y, vec3f(0.35), 0.45, 0.0);
-
-    // Wax: light gets a quarter deep into it.
-    var q = p - vec3f(0.0, 0.62, 0.0);
-    let red = mat_translucent(sdf_box(q, vec3f(0.6), 0.08), vec3f(0.8, 0.2, 0.12), 0.35, 0.25);
-    let block = op_subtraction(red, sdf_sphere(q - vec3f(0.35, 0.4, 0.5), 0.5));
-
-    q = p - vec3f(0.0, 1.35 + 0.12 * sin(turn(frame.time)), 0.0);
-    let blob = mat_translucent(sdf_sphere(q, 0.35), vec3f(0.9, 0.85, 0.75), 0.3, 0.25);
-
-    let gold = mat_surface(sdf_sphere(p - vec3f(1.55, 0.5, -0.6), 0.5), vec3f(1.0, 0.71, 0.29), 0.5, 1.0);
-    let drop = mat_glass(sdf_sphere(p - vec3f(-0.75, 0.38, 1.6), 0.38), vec3f(0.8, 0.95, 0.9), 0.8, 1.5);
-    let things = op_union(op_union(floor, drop), op_union(op_smooth_union(block, blob, 0.0625), gold));
-
-    if (state.clicks == 0u) { return things; }
-    let balls = min(min(ball(p, state.balls[0]), ball(p, state.balls[1])),
-                    min(ball(p, state.balls[2]), ball(p, state.balls[3])));
-    return op_union(things, mat_surface(balls, vec3f(0.9, 0.85, 0.7), 0.4, 0.0));
-}
-
-fn ball(p: vec3f, b: vec4f) -> f32 {
-    return sdf_sphere(p - b.xyz, b.w);
-}
-
-fn lights(p: vec3f, i: u32, state: SceneState, frame: Frame) -> Light {
-    if (i == 0u) { // a ball that goes round
-        let ball = vec3f(1.7 * cos(turn(frame.time)), 0.5 + 0.2 * sin(2.0 * turn(frame.time)), 1.7 * sin(turn(frame.time)));
-        return Light(sdf_sphere(p - ball, 0.12), 0.12, 25.0 * vec3f(1.0, 0.45, 0.15));
-    }
-    // A tube that stands still.
-    let tube = sdf_capsule(p, vec3f(-2.2, 0.3, -1.6), vec3f(-1.0, 2.6, -1.9), 0.04);
-    return Light(tube, 0.15, 20.0 * vec3f(0.15, 0.5, 1.0));
-}
-
-// The last four strings you plucked.
-struct SoundState {
-    clicks: u32,
-    age: array<u32, 4>, // in samples
-    pitch: array<f32, 4>,
-}
-
-// A string where you click: the lighter the picture there, the higher.
-fn update_sound(state: SoundState, scene: SceneState, frame: Frame, picture: texture_2d<f32>) -> SoundState {
-    var next = state;
-    for (var i = 0u; i < 4u; i++) { next.age[i]++; }
-    if (frame.clicks != state.clicks) {
-        next.clicks = frame.clicks;
-        let i = frame.clicks % 4u;
-        next.age[i] = 0u;
-        next.pitch[i] = scale(u32(15.0 * sqrt(brightness(colour_at(picture, frame.pointer)))));
+    if (random(u32(FRAME.time * 23238.0)) > 0.99) {
+        next.ripple += 1;
+        let position = vec2f(0.0, -3.0) + 10.0 * random_disc(random2(u32(FRAME.time * 213812.0)));
+        next.ripples[next.ripple % 8u] = Ripple(position, FRAME.time + 0.3);
     }
     return next;
 }
 
-fn sound(t: f32, state: SoundState) -> vec2f {
-    // A hum that comes and goes with the ball of light.
-    var x = 0.12 * sine(110.0 * t) * (0.5 + 0.5 * sine(t / LOOP));
-    for (var i = 0u; i < 4u; i++) {
-        x += 0.5 * pluck(f32(state.age[i]) / RATE, state.pitch[i]);
+fn scene(p: vec3f) -> Surface {
+    var water = mat_surface(sdf_heightmap(p), vec3f(1.0), 0.33, 0.0);
+
+    for (var i = 0u; i < 8u; i++) {
+        let r = SCENE_STATE.ripples[i];
+        let drop = sdf_sphere(p - vec3f(r.position.x, -30.0 * since(r.time + 0.1), r.position.y), 0.5 * ripple_amplitude(r));
+
+        water = op_smooth_union(water, mat_surface(drop, vec3f(1.0), 0.3, 0.0), 0.2);
+    }
+
+    return water;
+}
+
+fn ripple(p: vec2f, ripple: Ripple) -> f32 {
+    let d = length(vec3f(p - ripple.position, 0.2)) + 4.0;
+    let x = 7.0 * ripple_pitch(ripple) * since(ripple.time) - d;
+    let amplitude = 10.0 * ripple_amplitude(ripple) * exp(-length(x) - length(0.5 * d));
+
+    return amplitude * sin(ripple_pitch(ripple) * x);
+}
+
+fn heightmap(p: vec2f) -> f32 {
+    var height = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        height += ripple(p, SCENE_STATE.ripples[i]);
+    }
+    return height;
+}
+
+const STEEPEST = 1.0;
+
+fn sdf_heightmap(p: vec3f) -> f32 {
+    return (p.y - heightmap(p.xz)) / sqrt(1.0 + STEEPEST * STEEPEST);
+}
+
+fn lights(p: vec3f, i: u32) -> Light {
+    return Light();
+}
+
+// Every ripple in the scene plucks a string.
+fn sound(t: f32) -> vec2f {
+    var x = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let ripple = SCENE_STATE.ripples[i];
+        if (ripple.time == 0.0) { continue; } // none yet
+
+        let dist = distance(camera().eye, vec3f(ripple.position.x, 0.0, ripple.position.y));
+        let amplitude = ripple_amplitude(ripple) * exp(-0.1 * dist);
+
+        x += amplitude * droplet(ripple);
     }
     return vec2f(x);
 }
 
-// In Hz: a pentatonic scale from 110 Hz up, five steps to the octave. Everything goes together.
-fn scale(step: u32) -> f32 {
-    let notes = array(0.0, 3.0, 5.0, 7.0, 10.0);
-    return 110.0 * exp2(f32(step / 5u) + notes[step % 5u] / 12.0);
-}
+fn droplet(ripple: Ripple) -> f32 {
+    let age = since(ripple.time);
+    let pitch = 110.0 + 220.0 * ripple_pitch(ripple);
+    let fade = 0.1 * pitch;
+    let rise = 8.0 + 8.0 * random(u32(2.0 * ripple.time));
 
-// A string, `age` seconds after it was plucked: a tone and all its overtones, each r times as
-// loud as the one before. r shrinks, so the high ones die out first.
-fn pluck(age: f32, pitch: f32) -> f32 {
-    let r = 0.8 * exp(-4.0 * age);
-    let a = 6.28318530718 * fract(pitch * age);
-    return r * sin(a) / (1.0 - 2.0 * r * cos(a) + r * r);
+    if (age < 0.0) { return 0.0; } // still to come
+
+    let tick = 0.1 * sine(10.0 * pitch * age) * exp(-800.0 * age);
+    let b = age - 0.02; // the bubble closes a little later
+    if (b < 0.0) { return tick; }
+    let turns = pitch * (b + 0.5 * rise * b * b); // the pitch, added up over time
+    return tick + sine(turns) * exp(-fade * b);
 }

@@ -34,11 +34,6 @@ impl Speaker {
         self.tape.lock().unwrap().at
     }
 
-    /// How many samples it takes from there to your ears.
-    pub fn delay(&self) -> f64 {
-        self.tape.lock().unwrap().delay
-    }
-
     /// What plays samples from number `at` on.
     pub fn player(&self) -> impl FnOnce(f64, &[f32]) + use<> {
         let tape = self.tape.clone();
@@ -55,10 +50,8 @@ fn open(tape: Arc<Mutex<Tape>>) -> Result<cpal::Stream, cpal::Error> {
     let step = RATE as f64 / config.sample_rate as f64;
     let stream = device.build_output_stream(
         config,
-        move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+        move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
             let mut tape = tape.lock().unwrap();
-            let times = info.timestamp();
-            tape.delay = times.playback.duration_since(times.callback).as_secs_f64() * RATE as f64;
             for frame in out.chunks_mut(channels) {
                 let [left, right] = tape.read(step);
                 if let [mono] = frame {
@@ -82,7 +75,6 @@ struct Tape {
     /// Which sample is where in `samples`; what is not there in time is a gap.
     numbers: Vec<i64>,
     at: f64,
-    delay: f64,
     /// Fades gaps out and in: a jump is a click.
     gain: f32,
     last: [f32; 2],
@@ -94,7 +86,6 @@ impl Default for Tape {
             samples: vec![[0.0; 2]; Self::LENGTH],
             numbers: vec![-1; Self::LENGTH],
             at: 0.0,
-            delay: 0.0,
             gain: 0.0,
             last: [0.0; 2],
         }
@@ -173,8 +164,8 @@ mod tests {
         speaker.toggle();
         assert!(speaker.on());
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let (now, delay) = (speaker.now(), speaker.delay());
-        println!("played {now} samples in 1.5 s, {} ms to your ears", 1000.0 * delay / RATE as f64);
+        let now = speaker.now();
+        println!("played {now} samples in 1.5 s");
         assert!(now > 0.5 * RATE as f64 && now < 1.8 * RATE as f64);
     }
 }

@@ -1,13 +1,13 @@
 // For `paint`: ways to turn what is at a pixel into its colour.
 
 // As it really looks. `paint` returns colours for the screen, 0 to 1: `tonemap` makes them.
-fn natural(s: Surface) -> vec3f {
-    return tonemap(fogged(s.colour * s.light + s.gloss, s));
+fn natural(s: Visible) -> vec3f {
+    return tonemap(s.colour);
 }
 
-// A colour with the day's fog and glow in front of it.
-fn fogged(colour: vec3f, s: Surface) -> vec3f {
-    return colour * s.clear + s.fog;
+// A colour with the day's fog in front of it.
+fn fogged(colour: vec3f, s: Visible) -> vec3f {
+    return mix(sky(s.ray), colour, exp(-FOG * s.distance));
 }
 
 // Light in flat steps, `steps` of them from black to 1, and on above it. Keeps its hue.

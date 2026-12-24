@@ -6,15 +6,21 @@
 //   const LIGHTS: u32    how many lights there are
 //   struct SceneState    what to remember from picture to picture; it starts as zeros
 //
-//   fn update_scene(state: SceneState, frame: Frame, pointed: Surface) -> SceneState
-//                        the next state, before every picture; `pointed` is what the pointer is at
-//   fn camera(state: SceneState, frame: Frame) -> Camera
-//   fn sun(state: SceneState, frame: Frame) -> Sun
-//   fn sky(ray: vec3f, state: SceneState, frame: Frame) -> vec3f
-//   fn scene(p: vec3f, state: SceneState, frame: Frame) -> Surface            the things
-//   fn lights(p: vec3f, i: u32, state: SceneState, frame: Frame) -> Light     light 0, 1, ...
-//   fn paint(s: Surface, state: SceneState, frame: Frame) -> vec3f
-//                        the colour of a pixel, from what is there
+//   fn update_scene() -> SceneState     the next state, before every picture
+//   fn camera() -> Camera
+//   fn sun() -> Sun
+//   fn sky(ray: vec3f) -> vec3f
+//   fn scene(p: vec3f) -> Surface            the things
+//   fn lights(p: vec3f, i: u32) -> Light     light 0, 1, ...
+//   fn paint() -> vec3f                      the colour of a pixel
+//
+// Globals to read, in capitals:
+//
+//   FRAME          the time, the pointer and so on: see frame.wgsl
+//   SCENE_STATE    the SceneState
+//   SURFACE        what is at this pixel, in `paint`, or under the pointer, in `update_scene`
+//
+// And in `paint`: surface_at(pixel), what is at another one.
 use frame;
 use fullscreen;
 use colour;
@@ -24,7 +30,7 @@ use paint;
 const PI = 3.14159265359;
 const FAR = 100.0;  // where the sky starts
 const STEPS = 200;  // at most, per ray
-const SURFACES = 10; // at most, that a ray goes through
+const LAYERS = 10;  // at most, that a ray goes through
 
 struct Camera {
     eye: vec3f,
@@ -48,8 +54,7 @@ struct Light {
 // ---- Surfaces: a distance and what is there ----
 
 struct Surface {
-    // What `scene` says:
-    distance: f32,  // in `paint`: from the camera; FAR for the sky
+    distance: f32,
     colour: vec3f,
     roughness: f32, // 0 is a mirror, 1 is chalk
     metal: f32,     // 0 or 1
@@ -57,17 +62,23 @@ struct Surface {
     depth: f32,     // how far light gets in; 0 is opaque
     index: f32,     // of refraction, for glass; else 0
     id: f32,        // 0, or what `tag` made it; -1 for lights and the sky
-    // What `paint` gets as well. `natural` in paint.wgsl puts it together as it really looks.
+}
+
+// What the camera sees of it.
+struct Visible {
     pixel: vec2f,   // where in the picture, of 1080 x 1080, from the top left
     position: vec3f,
+    distance: f32,  // from the camera; FAR for the sky
     normal: vec3f,
     ray: vec3f,     // from the camera to it
-    light: vec3f,   // diffuse, shadows included: colour * light + gloss is how it looks
+    id: f32,
+    colour: vec3f,  // how it really looks, with all light and fog
+    gloss: vec3f,   // of that: reflections and emission, and what is seen through glass
     shadow: f32,    // how much of the sun and lights gets here: 1 all, 0 in shadow or facing away
-    gloss: vec3f,   // reflections and emission, and what is seen through glass
-    clear: f32,     // how much of it the fog leaves
-    fog: vec3f,     // what the fog adds, and the glow of the lights in it
 }
+
+// What is at this pixel, for `paint`, or under the pointer, for `update_scene`. Empty elsewhere.
+var<private> SURFACE: Visible;
 
 fn mat_surface(distance: f32, colour: vec3f, roughness: f32, metal: f32) -> Surface {
     var s: Surface;
@@ -157,25 +168,11 @@ fn at(s: Surface, distance: f32) -> Surface {
     return moved;
 }
 
-// ---- What the day defines, right now ----
-
-fn scene_now(p: vec3f) -> Surface {
-    return scene(p, state_now, frame_now);
-}
-
-fn light_now(p: vec3f, i: u32) -> Light {
-    return lights(p, i, state_now, frame_now);
-}
-
-fn sky_now(ray: vec3f) -> vec3f {
-    return sky(ray, state_now, frame_now);
-}
-
 // What the camera sees: the scene and the lights. Lights cast no shadow, so those use `scene`.
 fn seen(p: vec3f) -> Surface {
-    var nearest = scene_now(p);
+    var nearest = scene(p);
     for (var i = 0u; i < LIGHTS; i++) {
-        let light = light_now(p, i);
+        let light = lights(p, i);
         if (light.distance < nearest.distance) {
             nearest = mat_surface(light.distance, vec3f(0.0), 1.0, 0.0);
             nearest.emission = light.colour;
@@ -220,7 +217,7 @@ fn arrives(p: vec3f, towards: vec3f, size: f32, far: f32, soft: bool) -> Arrives
     var step = 0.01;
     var t = step;
     for (var i = 0; i < STEPS && t < far + 0.005 && seen > -1.0 && thick.x < 12.0; i++) {
-        let s = scene_now(p + t * towards);
+        let s = scene(p + t * towards);
         let d = s.distance;
         var filled = vec2f(0.0);
         if (s.depth <= 0.0) {
@@ -345,12 +342,12 @@ fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> Shaded {
     } else if (soft) {
         let behind = arrives(p, -n, BROAD, FAR, true).broad;
         diffuse = layer_colour(s.colour, behind);
-        sum.diffuse += LEAK * behind * sky_now(-n);
+        sum.diffuse += LEAK * behind * sky(-n);
     }
-    sum.diffuse += diffuse * sky_now(n);
-    sum.gloss += gloss_sky(max(dot(n, v), 0.0), s.roughness, head_on) * mix(sky_now(mirror), sky_now(n), s.roughness);
+    sum.diffuse += diffuse * sky(n);
+    sum.gloss += gloss_sky(max(dot(n, v), 0.0), s.roughness, head_on) * mix(sky(mirror), sky(n), s.roughness);
 
-    let sun = sun(state_now, frame_now);
+    let sun = sun();
     let towards = normalize(sun.towards);
     if (any(sun.colour > vec3f(0.0)) && (soft || dot(n, towards) > 0.0)) {
         let light = arrives(start, towards, sun.size, FAR, soft);
@@ -377,24 +374,24 @@ fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> Shaded {
 // The direction of the nearest point of light i.
 fn towards_light(p: vec3f, i: u32) -> vec3f {
     let e = vec2f(1.0, -1.0) * 0.001;
-    return -normalize(e.xyy * light_now(p + e.xyy, i).distance + e.yyx * light_now(p + e.yyx, i).distance
-                    + e.yxy * light_now(p + e.yxy, i).distance + e.xxx * light_now(p + e.xxx, i).distance);
+    return -normalize(e.xyy * lights(p + e.xyy, i).distance + e.yyx * lights(p + e.yyx, i).distance
+                    + e.yxy * lights(p + e.yxy, i).distance + e.xxx * lights(p + e.xxx, i).distance);
 }
 
 // How far along a ray, up to `end`, it passes nearest to light i: goes to the point beside the
 // nearest point of the light, a few times.
 fn passes(eye: vec3f, ray: vec3f, end: f32, i: u32) -> f32 {
-    var t = min(1.5 * light_now(eye, i).distance, end); // from behind it: a ring looks best so
+    var t = min(1.5 * lights(eye, i).distance, end); // from behind it: a ring looks best so
     for (var k = 0; k < 5; k++) {
-        let a = light_now(eye + (t - 0.01) * ray, i).distance;
-        let b = light_now(eye + (t + 0.01) * ray, i).distance;
+        let a = lights(eye + (t - 0.01) * ray, i).distance;
+        let b = lights(eye + (t + 0.01) * ray, i).distance;
         t = clamp(t - a * (b - a) / 0.02, 0.0, end);
     }
     return t;
 }
 
 fn shade_light(p: vec3f, v: vec3f, n: vec3f, mirror: vec3f, i: u32, diffuse: vec3f, head_on: vec3f, alpha: f32, soft: bool) -> Shaded {
-    let light = light_now(p, i);
+    let light = lights(p, i);
     let l = towards_light(p, i);
     let size = light.size / (light.distance + light.size); // as seen from p
     let arriving = light.colour * size * size * exp(-FOG * light.distance);
@@ -406,7 +403,7 @@ fn shade_light(p: vec3f, v: vec3f, n: vec3f, mirror: vec3f, i: u32, diffuse: vec
     // blurred less (Karis 2013, "Real Shading in Unreal Engine 4").
     let t = passes(p, mirror, 2.0 * light.distance + 1.0, i);
     let low = sqrt(max(dot(n, v), 0.05)); // at a low angle the gloss gets narrower
-    let miss = 0.5 * max(light_now(p + t * mirror, i).distance, 0.0) / max(t * low, 1e-3);
+    let miss = 0.5 * max(lights(p + t * mirror, i).distance, 0.0) / max(t * low, 1e-3);
     let lobe = alpha * alpha / (alpha * alpha + miss * miss);
     let blur = alpha / (alpha + 0.5 * size);
     let shine = gloss(n, v, mirror, alpha, head_on) * PI * lobe * lobe * blur * blur;
@@ -429,7 +426,7 @@ fn shade_light(p: vec3f, v: vec3f, n: vec3f, mirror: vec3f, i: u32, diffuse: vec
 // away from the ray, summed along it. It ignores shadows.
 fn glow(eye: vec3f, ray: vec3f, end: f32, i: u32) -> vec3f {
     let t = passes(eye, ray, end, i);
-    let light = light_now(eye + t * ray, i);
+    let light = lights(eye + t * ray, i);
     let h = max(light.distance, 0.0) + light.size;
     let angle = atan((end - t) / h) + atan(t / h);
     return light.colour * FOG / 4.0 * light.size * light.size / h * angle * exp(-FOG * (t + h));
@@ -441,7 +438,7 @@ fn glow(eye: vec3f, ray: vec3f, end: f32, i: u32) -> vec3f {
 // quarter of a pixel. So it can
 // start on a surface, and where something touches glass it ends up in that thing.
 fn tolerance(t: f32) -> f32 {
-    let pixel = 2.0 / (min(frame_now.size.x, frame_now.size.y) * camera(state_now, frame_now).zoom);
+    let pixel = 2.0 / (min(FRAME.size.x, FRAME.size.y) * camera().zoom);
     return 0.0002 + 0.25 * pixel * t;
 }
 
@@ -464,8 +461,9 @@ fn march(eye: vec3f, ray: vec3f, before: f32, inside: bool) -> f32 {
     return FAR;
 }
 
-fn trace(camera: vec3f, towards: vec3f) -> Surface {
-    var g: Surface;           // the first thing the ray meets
+fn trace(camera: vec3f, towards: vec3f) -> Visible {
+    var g: Visible;           // the first thing the ray meets
+    var first: vec4f;         // the fog before it: what that adds, and leaves
     var light = vec3f(0.0);   // from further on, through glass
     var through = vec3f(1.0); // what is left of that
 
@@ -475,7 +473,7 @@ fn trace(camera: vec3f, towards: vec3f) -> Surface {
     var inside = false;
     var medium = mat_surface(0.0, vec3f(0.0), 0.0, 0.0);
 
-    for (var i = 0; i < SURFACES; i++) {
+    for (var i = 0; i < LAYERS; i++) {
         let t = march(eye, ray, before, inside);
         var p = eye + t * ray;
         let s = seen(p);
@@ -496,7 +494,7 @@ fn trace(camera: vec3f, towards: vec3f) -> Surface {
         // The fog takes light away, and scatters the sky's in: far away, everything turns into
         // sky.
         let clear = select(exp(-FOG * t), 1.0, inside);
-        var fog = sky_now(ray) * (1.0 - clear);
+        var fog = sky(ray) * (1.0 - clear);
         if (!inside) {
             for (var k = 0u; k < LIGHTS; k++) {
                 fog += glow(eye, ray, t, k);
@@ -504,25 +502,25 @@ fn trace(camera: vec3f, towards: vec3f) -> Surface {
         }
 
         let shines = t >= FAR || s.id < 0.0; // the sky or a light
-        var shaded = Shaded(vec3f(0.0), select(s.emission, sky_now(ray), t >= FAR), 0.0, 0.0);
+        var shaded = Shaded(vec3f(0.0), select(s.emission, sky(ray), t >= FAR), 0.0, 0.0);
         if (!shines) {
             p -= s.distance * n;
+            p -= seen(p).distance * n; // again: a day's distance may be less than the real one
             shaded = shade(p, -ray, n, s);
         }
 
         if (i == 0) {
-            g = s;
-            if (t >= FAR) { g = mat_surface(FAR, vec3f(0.0), 1.0, 0.0); }
-            if (shines) { g.id = -1.0; }
-            g.distance = t;
-            g.position = p;
+            first = vec4f(fog, clear);
+            // Where the ray itself meets it: p is moved along the normal.
+            let along = dot(p - camera, n) / min(dot(ray, n), -0.05);
+            g.distance = select(clamp(along, t - 0.01 * t, t + 0.01 * t), FAR, t >= FAR);
+            g.position = camera + g.distance * ray;
             g.normal = select(n, -ray, t >= FAR);
             g.ray = ray;
-            g.light = shaded.diffuse / max(s.colour, vec3f(0.001));
-            g.shadow = shaded.direct / max(shaded.possible, 1e-6);
+            g.id = select(s.id, -1.0, shines);
+            g.colour = shaded.diffuse;
             g.gloss = shaded.gloss;
-            g.clear = clear;
-            g.fog = fog;
+            g.shadow = shaded.direct / max(shaded.possible, 1e-6);
         } else {
             light += through * ((shaded.diffuse + shaded.gloss) * clear + fog);
             through *= clear;
@@ -539,18 +537,24 @@ fn trace(camera: vec3f, towards: vec3f) -> Surface {
         inside = true;
         medium = s;
     }
-    g.gloss += light + through * sky_now(ray);
+    g.gloss += light + through * sky(ray);
+    g.colour = (g.colour + g.gloss) * first.w + first.rgb;
     return g;
 }
 
-// What is at a pixel of the picture.
-fn look(position: vec2f) -> Surface {
-    let camera = camera(state_now, frame_now);
+// The ray through a pixel.
+fn ray_at(position: vec2f) -> vec3f {
+    let camera = camera();
     let forward = normalize(camera.focus - camera.eye);
     let right = normalize(cross(forward, vec3f(0.0, 1.0, 0.0)));
     let up = cross(right, forward);
     let uv = centred(position);
-    var s = trace(camera.eye, normalize(uv.x * right + uv.y * up + camera.zoom * forward));
+    return normalize(uv.x * right + uv.y * up + camera.zoom * forward);
+}
+
+// What is at a pixel of the picture.
+fn look(position: vec2f) -> Visible {
+    var s = trace(camera().eye, ray_at(position));
     s.pixel = on_paper(position);
     return s;
 }
@@ -558,50 +562,85 @@ fn look(position: vec2f) -> Surface {
 // A place in the picture in pixels of a 1080 wide one, so that dots and lines are as large in a
 // smaller, live picture.
 fn on_paper(position: vec2f) -> vec2f {
-    return position * 1080.0 / min(frame_now.size.x, frame_now.size.y);
+    return position * 1080.0 / min(FRAME.size.x, FRAME.size.y);
 }
 
 // ---- Before every picture: what the scene remembers ----
 
-@group(0) @binding(1) var<storage, read> state_now: SceneState; // starts as zeros
+@group(0) @binding(1) var<storage, read> SCENE_STATE: SceneState; // starts as zeros
 @group(0) @binding(2) var<storage, read_write> state_next: SceneState;
 
 @compute @workgroup_size(1)
 fn update_pass() {
-    _ = &state_now; // bound, also when the day doesn't look at it
-    state_next = update_scene(state_now, frame_now, look(frame_now.pointer));
+    _ = &SCENE_STATE; // bound, also when the day doesn't look at it
+    SURFACE = look(FRAME.pointer);
+    state_next = update_scene();
 }
 
-// ---- First pass: one ray per pixel, painted ----
+// ---- First pass: one ray per pixel, and what it sees is stored ----
+
+struct Stored {
+    @location(0) colour: vec4f, // and the shadow
+    @location(1) gloss: vec4f,  // and what 16 bits leave out of the distance
+    @location(2) shape: vec4f,  // the normal, as long as 2 + id, and the distance
+}
 
 @fragment
-fn first_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    _ = &state_now;
-    return vec4f(paint(look(position.xy), state_now, frame_now), 1.0);
+fn look_pass(@builtin(position) position: vec4f) -> Stored {
+    _ = &SCENE_STATE;
+    let s = look(position.xy);
+    let most = vec3f(60000.0); // that fits in 16 bits
+    let far = unpack2x16float(pack2x16float(vec2f(s.distance))).x;
+    return Stored(vec4f(min(s.colour, most), s.shadow), vec4f(min(s.gloss, most), s.distance - far), vec4f(s.normal * (2.0 + s.id), far));
 }
 
-// ---- Second pass: more rays where a pixel differs from its neighbours ----
+// ---- Second pass: painted ----
+
+@group(0) @binding(2) var colours: texture_2d<f32>;
+@group(0) @binding(3) var glosses: texture_2d<f32>;
+@group(0) @binding(4) var shapes: texture_2d<f32>;
+
+fn within(pixel: vec2i) -> vec2i {
+    return clamp(pixel, vec2i(0), vec2i(FRAME.size) - 1);
+}
+
+// What is at another place in the picture, in pixels as `SURFACE.pixel`. At the edge it stops.
+fn surface_at(pixel: vec2f) -> Visible {
+    let at = within(vec2i(floor(pixel * min(FRAME.size.x, FRAME.size.y) / 1080.0)));
+    let colour = textureLoad(colours, at, 0);
+    let gloss = textureLoad(glosses, at, 0);
+    let shape = textureLoad(shapes, at, 0);
+    let far = shape.w + gloss.w;
+    let long = length(shape.xyz);
+    let middle = vec2f(at) + 0.5;
+    let ray = ray_at(middle);
+    return Visible(on_paper(middle), camera().eye + far * ray, far, shape.xyz / long, ray, round(long) - 2.0,
+        colour.rgb, gloss.rgb, colour.a);
+}
+
+@fragment
+fn paint_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    _ = &SCENE_STATE;
+    SURFACE = surface_at(on_paper(position.xy));
+    return vec4f(paint(), 1.0);
+}
+
+// ---- Third pass: more rays where a pixel differs from its neighbours ----
 
 const RAYS = 5;        // for a pixel on an edge, the first one included
 const CONTRAST = 0.05; // what counts as an edge, of 1
 
-@group(0) @binding(2) var painted: texture_2d<f32>;
-
-fn within(pixel: vec2i) -> vec2i {
-    return clamp(pixel, vec2i(0), vec2i(frame_now.size) - 1);
-}
-
-// For sounds: the colour of a picture at a pixel, like `frame.pointer`.
-fn colour_at(picture: texture_2d<f32>, pixel: vec2f) -> vec3f {
-    return textureLoad(picture, within(vec2i(pixel)), 0).rgb;
-}
+@group(0) @binding(5) var painted: texture_2d<f32>;
 
 // Whatever makes the edge: an outline, a pattern, a shadow, something behind glass. The rays are
 // the same every frame, so nothing shimmers. They are averaged after `paint`, as a mix of
 // surfaces would be of nothing that exists.
 @fragment
-fn second_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    _ = &state_now;
+fn smooth_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    _ = &SCENE_STATE;
+    _ = colours; // bound, also when `paint` only looks at its own pixel
+    _ = glosses;
+    _ = shapes;
     let pixel = vec2i(position.xy);
     var sum = textureLoad(painted, pixel, 0).rgb;
     var low = sqrt(sum);
@@ -616,7 +655,8 @@ fn second_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
             // Spread evenly over the pixel; the first went through the middle.
             // http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
             let point = position.xy + fract(0.5 + f32(i) * vec2f(0.7548777, 0.5698403)) - 0.5;
-            sum += paint(look(point), state_now, frame_now);
+            SURFACE = look(point);
+            sum += paint();
         }
         sum /= f32(RAYS);
     }

@@ -16,41 +16,44 @@ pub struct Listen {
     /// The number of the first sample, since the day began.
     pub start: u32,
     pub count: u32,
-    pub _pad: [u32; 2],
+    /// From `time` of the frame to the first sample, in seconds.
+    pub ahead: f32,
+    pub _pad: u32,
+}
+
+impl Listen {
+    /// `count` samples from number `start` on, with a frame at `time`.
+    pub fn new(start: u32, count: u32, time: f32) -> Self {
+        let ahead = (start as f64 / RATE as f64 - time as f64) as f32;
+        Self { start, count, ahead, _pad: 0 }
+    }
 }
 
 pub struct Sound {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     listen: wgpu::Buffer,
-    /// The day's `SoundState`.
-    kept: wgpu::Buffer,
     samples: wgpu::Buffer,
     /// To read samples back with; those not in use.
     spare: Arc<Mutex<Vec<wgpu::Buffer>>>,
 }
 
 impl Sound {
-    /// `scene`: the resources for bindings 0, 1 and 2, as for `second_pass`.
-    pub fn new(gpu: &Gpu, module: &wgpu::ShaderModule, scene: [wgpu::BindingResource; 3]) -> Self {
+    /// `scene`: the resources for bindings 0 and 1, the frame and the state.
+    pub fn new(gpu: &Gpu, module: &wgpu::ShaderModule, scene: &[wgpu::BindingResource]) -> Self {
         let pipeline = gpu.compute(module, "sound_pass");
         let storage = wgpu::BufferUsages::STORAGE;
         let listen = gpu.uniform(size_of::<Listen>());
-        let kept = gpu.buffer(1 << 16, storage);
         let samples = gpu.buffer(8 * MAX as u64, storage | wgpu::BufferUsages::COPY_SRC);
-        let group = group(gpu, &pipeline, scene, [&listen, &kept, &samples]);
+        let buffers = [&listen, &samples].map(|buffer| buffer.as_entire_binding());
+        let group = gpu.bind(&pipeline.get_bind_group_layout(0), &[scene, &buffers].concat());
         Self {
             pipeline,
             group,
             listen,
-            kept,
             samples,
             spare: Default::default(),
         }
-    }
-
-    pub fn rebind(&mut self, gpu: &Gpu, scene: [wgpu::BindingResource; 3]) {
-        self.group = group(gpu, &self.pipeline, scene, [&self.listen, &self.kept, &self.samples]);
     }
 
     /// Make the samples of `block` (at most `MAX`), and hand them to `then` when they are here:
@@ -82,11 +85,6 @@ impl Sound {
     }
 }
 
-fn group(gpu: &Gpu, pipeline: &wgpu::ComputePipeline, scene: [wgpu::BindingResource; 3], buffers: [&wgpu::Buffer; 3]) -> wgpu::BindGroup {
-    let buffers = buffers.map(|buffer| buffer.as_entire_binding());
-    gpu.bind(&pipeline.get_bind_group_layout(0), &[scene.as_slice(), &buffers].concat())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,7 +103,7 @@ mod tests {
             let blocks = 5 * RATE / count;
             let start = std::time::Instant::now();
             for i in 0..blocks {
-                let block = Listen { start: i * count, count, ..Default::default() };
+                let block = Listen::new(i * count, count, 0.0);
                 scene.listen(&gpu, &Frame::new(1, SIZE), block, |samples| assert!(samples.iter().all(|x| x.abs() <= 1.0)));
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             }

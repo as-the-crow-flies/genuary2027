@@ -47,9 +47,45 @@ fn mix_oklab(a: vec3f, b: vec3f, t: f32) -> vec3f {
     return from_oklab(mix(to_oklab(a), to_oklab(b), t));
 }
 
-// Oklch: lightness (0-1), chroma (0-0.4), hue (radians). Good for picking hues by angle.
+// Oklch: Oklab as lightness (0-1), chroma (0-0.4) and hue (radians).
+fn to_oklch(c: vec3f) -> vec3f {
+    let lab = to_oklab(c);
+    let chroma = length(lab.yz);
+    if (chroma < 0.001) { return vec3f(lab.x, 0.0, 0.0); } // a grey has no hue
+    return vec3f(lab.x, chroma, atan2(lab.z, lab.y));
+}
+
+// What the screen can't show is cut off at 0.
+fn from_oklch(lch: vec3f) -> vec3f {
+    return max(from_oklab(vec3f(lch.x, lch.y * cos(lch.z), lch.y * sin(lch.z))), vec3f(0.0));
+}
+
+// Goes around the colour wheel, the short way: the colours between stay vivid, where `mix_oklab` goes
+// through grey.
+fn mix_oklch(a: vec3f, b: vec3f, t: f32) -> vec3f {
+    return mix_around(a, b, t, false);
+}
+
+// The long way: a rainbow, through all the hues that `mix_oklch` skips.
+fn mix_oklch_long(a: vec3f, b: vec3f, t: f32) -> vec3f {
+    return mix_around(a, b, t, true);
+}
+
+fn mix_around(a: vec3f, b: vec3f, t: f32, long: bool) -> vec3f {
+    let p = to_oklch(a);
+    let q = to_oklch(b);
+    let circle = 6.28318530718;
+    var turn = q.z - p.z;
+    turn -= circle * round(turn / circle);
+    if (long) { turn += select(circle, -circle, turn > 0.0); }
+    if (p.y == 0.0 || q.y == 0.0) { turn = 0.0; } // a grey takes the hue of the other
+    let hue = select(p.z, q.z, p.y == 0.0) + turn * t;
+    return from_oklch(vec3f(mix(p.xy, q.xy, t), hue));
+}
+
+// A colour by its numbers: good for picking hues by angle.
 fn oklch(l: f32, c: f32, h: f32) -> vec3f {
-    return max(from_oklab(vec3f(l, c * cos(h), c * sin(h))), vec3f(0.0));
+    return from_oklch(vec3f(l, c, h));
 }
 
 // Filmic tone mapping (ACES fit, Narkowicz) for HDR light: bright values roll off.

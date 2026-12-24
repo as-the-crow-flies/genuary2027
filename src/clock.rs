@@ -6,6 +6,7 @@ use web_time::Instant;
 
 use crate::finish::letterbox;
 use crate::gpu::SIZE;
+use crate::sound::{Listen, MAX, RATE};
 
 pub struct Clock {
     last: Option<Instant>,
@@ -41,6 +42,59 @@ impl Clock {
             return std::mem::take(&mut self.step).then_some(self.period);
         }
         Some(dt)
+    }
+
+    /// Seconds since the last `tick`: the next one gives this or more.
+    pub fn waited(&self) -> f32 {
+        self.last.map_or(0.0, |last| last.elapsed().as_secs_f32().min(MAX_DT))
+    }
+}
+
+/// How much sound is made ahead, in seconds. A click is heard this much later (and what the
+/// output adds); when the GPU stalls for longer, the sound has a gap.
+const AHEAD: f64 = 0.08;
+
+/// How much of `dt` the picture may gain or lose to stay with the sound: too little to see.
+const DRIFT: f32 = 0.2;
+
+/// One time for the picture and the sound. The picture is `AHEAD` of what is heard, and the
+/// sound is made up to where the picture is, but never beyond: what the next picture adds to the
+/// scene can then still be heard from its start.
+///
+/// Samples have two numbers: the speaker's, and the day's, which is its time.
+#[derive(Clone, Copy)]
+pub struct Together {
+    /// The speaker's number of the next sample to make.
+    pub next: f64,
+    /// From the speaker's numbers to the day's.
+    since: f64,
+}
+
+impl Together {
+    /// The speaker is at `now`, and the picture at `time`.
+    pub fn start(now: f64, time: f32) -> Self {
+        let rate = RATE as f64;
+        let next = now + (AHEAD * rate).round();
+        Self { next, since: (time as f64 * rate).round() - next }
+    }
+
+    /// The samples to make now, maybe none. The last picture was at `time`, `waited` seconds ago.
+    pub fn block(&mut self, now: f64, time: f32, waited: f32) -> Listen {
+        let rate = RATE as f64;
+        // The next picture is here or later.
+        let picture = (time as f64 + ((1.0 - DRIFT) * waited) as f64) * rate - self.since;
+        let end = (now + AHEAD * rate).min(picture).floor();
+        let count = (end - self.next).clamp(0.0, MAX as f64);
+        let block = Listen::new((self.next + self.since) as u32, count as u32, time);
+        self.next += count;
+        block
+    }
+
+    /// `dt`, a little more or less, so that the picture gets to `AHEAD` and stays there.
+    pub fn drift(&self, now: f64, time: f32, dt: f32) -> f32 {
+        let there = (now + self.since) / RATE as f64 + AHEAD;
+        let off = (there - time as f64 - dt as f64) as f32;
+        dt + (0.05 * off).clamp(-DRIFT * dt, DRIFT * dt)
     }
 }
 
@@ -116,6 +170,30 @@ mod tests {
             pace.frame((cost * pace.scale * pace.scale / refresh).ceil() * refresh);
         }
         pace.scale
+    }
+
+    /// Pictures at uneven times, and a speaker that takes 512 samples at once: the sound has no
+    /// gaps, and is never made beyond the next picture.
+    #[test]
+    fn sound_waits_for_the_picture() {
+        for refresh in [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0_f64] {
+            let speaker = |clock: f64| (clock * RATE as f64 / 512.0).floor() * 512.0;
+            let (mut clock, mut time) = (0.0, 5.0_f32);
+            let mut together = Together::start(0.0, time);
+            for i in 0..5000 {
+                let dt = refresh * [0.7, 1.3, 1.0, 1.6, 0.4][i * i % 5];
+                for part in [0.1, 0.6, 1.0] {
+                    let now = speaker(clock + part * dt);
+                    assert!(together.next >= now, "a gap at {clock}, {refresh}");
+                    together.block(now, time, (part * dt) as f32);
+                }
+                clock += dt;
+                time += together.drift(speaker(clock), time, dt as f32);
+                let made = (together.next + together.since) / RATE as f64;
+                assert!(made < time as f64 + 1e-4, "{made} is beyond {time}, {refresh}");
+                assert!((time as f64 - clock - 5.0).abs() < 0.03, "{time} at {clock}, {refresh}");
+            }
+        }
     }
 
     #[test]

@@ -52,13 +52,11 @@ pub struct Scene {
     next_state: wgpu::Buffer,
     /// `time` of the last picture.
     last: Cell<f32>,
-    first: wgpu::RenderPipeline,
-    first_group: wgpu::BindGroup,
-    second: wgpu::RenderPipeline,
-    /// With `painted`.
-    second_group: wgpu::BindGroup,
-    /// What the first pass leaves for the second.
-    painted: wgpu::TextureView,
+    look: wgpu::RenderPipeline,
+    look_group: wgpu::BindGroup,
+    paint: wgpu::RenderPipeline,
+    smooth: wgpu::RenderPipeline,
+    pictures: Pictures,
     frame: wgpu::Buffer,
     /// When the day has a `fn sound`.
     sound: Option<Sound>,
@@ -77,31 +75,31 @@ impl Scene {
         let sounds = source.contains("\nfn sound(");
         let module = gpu.module(source);
         let update = gpu.compute(&module, "update_pass");
-        let first = gpu.pipeline(&module, "first_pass", &[FORMAT], None);
-        let second = gpu.pipeline(&module, "second_pass", &[FORMAT], None);
+        let look = gpu.pipeline(&module, "look_pass", &[FORMAT; 3], None);
+        let paint = gpu.pipeline(&module, "paint_pass", &[FORMAT], None);
+        let smooth = gpu.pipeline(&module, "smooth_pass", &[FORMAT], None);
         let frame = gpu.uniform(size_of::<Frame>());
-        let painted = gpu.artboard(size);
         let state = gpu.buffer(STATE, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let next_state = gpu.buffer(STATE, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let update_group = gpu.bind(
             &update.get_bind_group_layout(0),
             &[&frame, &state, &next_state].map(|buffer| buffer.as_entire_binding()),
         );
-        let all = resources(&frame, &state, &painted);
-        let first_group = gpu.bind(&first.get_bind_group_layout(0), &all[..2]);
-        let second_group = gpu.bind(&second.get_bind_group_layout(0), &all);
-        let sound = sounds.then(|| Sound::new(gpu, &module, all));
+        let both = [&frame, &state].map(|buffer| buffer.as_entire_binding());
+        let look_group = gpu.bind(&look.get_bind_group_layout(0), &both);
+        let sound = sounds.then(|| Sound::new(gpu, &module, &both));
+        let pictures = Pictures::new(gpu, size, &both, &paint, &smooth);
         Ok(Self {
             update,
             update_group,
             state,
             next_state,
             last: Cell::new(0.0),
-            first,
-            first_group,
-            second,
-            second_group,
-            painted,
+            look,
+            look_group,
+            paint,
+            smooth,
+            pictures,
             frame,
             sound,
             seconds,
@@ -110,20 +108,16 @@ impl Scene {
 
     /// Draw at another size from now on.
     pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2]) {
-        self.painted = gpu.artboard(size);
-        let all = resources(&self.frame, &self.state, &self.painted);
-        self.second_group = gpu.bind(&self.second.get_bind_group_layout(0), &all);
-        if let Some(sound) = &mut self.sound {
-            sound.rebind(gpu, all);
-        }
+        let both = [&self.frame, &self.state].map(|buffer| buffer.as_entire_binding());
+        self.pictures = Pictures::new(gpu, size, &both, &self.paint, &self.smooth);
     }
 
     pub fn has_sound(&self) -> bool {
         self.sound.is_some()
     }
 
-    /// Make the samples of `block`, and hand them to `then` when they are here. The day's sound can
-    /// look at the last picture.
+    /// Make the samples of `block`, and hand them to `then` when they are here. `frame` is the last
+    /// one drawn.
     pub fn listen(&self, gpu: &Gpu, frame: &Frame, block: Listen, then: impl FnOnce(&[f32]) + wgpu::WasmNotSend + 'static) {
         if let Some(sound) = &self.sound {
             gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(frame));
@@ -140,8 +134,10 @@ impl Scene {
         }
         compute(&mut encoder, &self.update, &self.update_group);
         encoder.copy_buffer_to_buffer(&self.next_state, 0, &self.state, 0, STATE);
-        draw(&mut encoder, &[&self.painted], &self.first, &self.first_group, false);
-        draw(&mut encoder, &[target], &self.second, &self.second_group, false);
+        let Pictures { stored, painted, paint_group, smooth_group } = &self.pictures;
+        draw(&mut encoder, &stored.each_ref(), &self.look, &self.look_group, false);
+        draw(&mut encoder, &[painted], &self.paint, paint_group, false);
+        draw(&mut encoder, &[target], &self.smooth, smooth_group, false);
         gpu.queue.submit([encoder.finish()]);
     }
 }
@@ -149,9 +145,27 @@ impl Scene {
 /// Room for the day's `SceneState`, in bytes.
 const STATE: u64 = 1 << 16;
 
-/// Bindings 0, 1 and 2, of the second pass and of the sound; the first pass has only two.
-fn resources<'a>(frame: &'a wgpu::Buffer, state: &'a wgpu::Buffer, painted: &'a wgpu::TextureView) -> [wgpu::BindingResource<'a>; 3] {
-    [frame.as_entire_binding(), state.as_entire_binding(), wgpu::BindingResource::TextureView(painted)]
+/// What the passes leave for the next, at one size.
+struct Pictures {
+    /// What the camera sees: `Stored` in `shaders/render.wgsl`.
+    stored: [wgpu::TextureView; 3],
+    painted: wgpu::TextureView,
+    paint_group: wgpu::BindGroup,
+    smooth_group: wgpu::BindGroup,
+}
+
+impl Pictures {
+    /// `both`: the frame and the state, bindings 0 and 1.
+    fn new(gpu: &Gpu, size: [u32; 2], both: &[wgpu::BindingResource], paint: &wgpu::RenderPipeline, smooth: &wgpu::RenderPipeline) -> Self {
+        let stored = [(); 3].map(|_| gpu.artboard(size));
+        let painted = gpu.artboard(size);
+        let mut all = both.to_vec();
+        all.extend(stored.iter().map(wgpu::BindingResource::TextureView));
+        let paint_group = gpu.bind(&paint.get_bind_group_layout(0), &all);
+        all.push(wgpu::BindingResource::TextureView(&painted));
+        let smooth_group = gpu.bind(&smooth.get_bind_group_layout(0), &all);
+        Self { stored, painted, paint_group, smooth_group }
+    }
 }
 
 /// A shader (path from the crate root) with its `use` imports inlined. Natively it is read
