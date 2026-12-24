@@ -201,7 +201,7 @@ window, as H.264 (with AAC sound) for Instagram. `--blur 8` adds up 8 sub-frames
 
 `/` is the gallery (newest first, with the posters), `/07/` is day 7: the picture on a white
 page, and beside it (below it on a phone) its title, a home icon to the gallery, `<` and `>` to the days
-before and after, and an icon for the sound. Pushing to `main`
+before and after, and an icon for the sound, which starts at the first click on the picture. Pushing to `main`
 deploys to GitHub Pages (Settings → Pages → Source: GitHub Actions). WebGPU runs in Chrome,
 Edge, Safari on macOS and iOS 26+, and Chrome on Android 12+; elsewhere the page shows the
 poster. The wasm is about 180 KB gzipped.

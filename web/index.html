@@ -124,10 +124,17 @@
                 $("message").hidden = false;
             }
             $("canvas").focus();
-            // Off until you ask for it: browsers want a click first.
-            document.addEventListener("sound", ({ detail: on }) => $("sound").setAttribute("aria-pressed", on));
+            if (!days.find((day) => day.name === name)?.sound) return;
+            $("sound").hidden = false;
             $("sound").onclick = () => { wasm.toggle_sound(); $("canvas").focus(); };
-            $("sound").hidden = !days.find((day) => day.name === name)?.sound;
+            // Browsers want a click first: the first one on the picture will do. After that it's up to the icon.
+            // Not `onclick`: winit stops that for a finger. A finger gives both of these, so only one may count.
+            $("canvas").ontouchend = () => wasm.toggle_sound();
+            $("canvas").onpointerup = ({ pointerType }) => pointerType === "mouse" && wasm.toggle_sound();
+            document.addEventListener("sound", ({ detail: on }) => {
+                $("sound").setAttribute("aria-pressed", on);
+                $("canvas").onpointerup = $("canvas").ontouchend = null;
+            });
         }
     </script>
 </body>
