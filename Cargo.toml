@@ -36,9 +36,7 @@ naga = { version = "31", features = ["wgsl-in"] }
 [profile.dev.package."*"]
 opt-level = 3
 
-# A small .wasm for phones.
+# Quick to build. No `lto`: it took 25 s after every change, and only makes the .wasm a tenth smaller.
 [profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
 panic = "abort"
+incremental = true

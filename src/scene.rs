@@ -52,8 +52,9 @@ pub struct Scene {
     next_state: wgpu::Buffer,
     /// `time` of the last picture.
     last: Cell<f32>,
+    measure: wgpu::RenderPipeline,
+    measure_group: wgpu::BindGroup,
     look: wgpu::RenderPipeline,
-    look_group: wgpu::BindGroup,
     paint: wgpu::RenderPipeline,
     smooth: wgpu::RenderPipeline,
     pictures: Pictures,
@@ -75,6 +76,7 @@ impl Scene {
         let sounds = source.contains("\nfn sound(");
         let module = gpu.module(source);
         let update = gpu.compute(&module, "update_pass");
+        let measure = gpu.pipeline(&module, "air_pass", &[FORMAT], None);
         let look = gpu.pipeline(&module, "look_pass", &[FORMAT; 3], None);
         let paint = gpu.pipeline(&module, "paint_pass", &[FORMAT], None);
         let smooth = gpu.pipeline(&module, "smooth_pass", &[FORMAT], None);
@@ -86,17 +88,18 @@ impl Scene {
             &[&frame, &state, &next_state].map(|buffer| buffer.as_entire_binding()),
         );
         let both = [&frame, &state].map(|buffer| buffer.as_entire_binding());
-        let look_group = gpu.bind(&look.get_bind_group_layout(0), &both);
+        let measure_group = gpu.bind(&measure.get_bind_group_layout(0), &both);
         let sound = sounds.then(|| Sound::new(gpu, &module, &both));
-        let pictures = Pictures::new(gpu, size, &both, &paint, &smooth);
+        let pictures = Pictures::new(gpu, size, &both, [&look, &paint, &smooth]);
         Ok(Self {
             update,
             update_group,
             state,
             next_state,
             last: Cell::new(0.0),
+            measure,
+            measure_group,
             look,
-            look_group,
             paint,
             smooth,
             pictures,
@@ -109,7 +112,7 @@ impl Scene {
     /// Draw at another size from now on.
     pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2]) {
         let both = [&self.frame, &self.state].map(|buffer| buffer.as_entire_binding());
-        self.pictures = Pictures::new(gpu, size, &both, &self.paint, &self.smooth);
+        self.pictures = Pictures::new(gpu, size, &both, [&self.look, &self.paint, &self.smooth]);
     }
 
     pub fn has_sound(&self) -> bool {
@@ -134,8 +137,9 @@ impl Scene {
         }
         compute(&mut encoder, &self.update, &self.update_group);
         encoder.copy_buffer_to_buffer(&self.next_state, 0, &self.state, 0, STATE);
-        let Pictures { stored, painted, paint_group, smooth_group } = &self.pictures;
-        draw(&mut encoder, &stored.each_ref(), &self.look, &self.look_group, false);
+        let Pictures { air, stored, painted, look_group, paint_group, smooth_group } = &self.pictures;
+        draw(&mut encoder, &[air], &self.measure, &self.measure_group, false);
+        draw(&mut encoder, &stored.each_ref(), &self.look, look_group, false);
         draw(&mut encoder, &[painted], &self.paint, paint_group, false);
         draw(&mut encoder, &[target], &self.smooth, smooth_group, false);
         gpu.queue.submit([encoder.finish()]);
@@ -145,26 +149,35 @@ impl Scene {
 /// Room for the day's `SceneState`, in bytes.
 const STATE: u64 = 1 << 16;
 
+/// `TILE` in `shaders/render.wgsl`.
+const TILE: u32 = 8;
+
 /// What the passes leave for the next, at one size.
 struct Pictures {
+    /// How far there is only air, for every `TILE` x `TILE` pixels.
+    air: wgpu::TextureView,
     /// What the camera sees: `Stored` in `shaders/render.wgsl`.
     stored: [wgpu::TextureView; 3],
     painted: wgpu::TextureView,
+    look_group: wgpu::BindGroup,
     paint_group: wgpu::BindGroup,
     smooth_group: wgpu::BindGroup,
 }
 
 impl Pictures {
     /// `both`: the frame and the state, bindings 0 and 1.
-    fn new(gpu: &Gpu, size: [u32; 2], both: &[wgpu::BindingResource], paint: &wgpu::RenderPipeline, smooth: &wgpu::RenderPipeline) -> Self {
+    fn new(gpu: &Gpu, size: [u32; 2], both: &[wgpu::BindingResource], [look, paint, smooth]: [&wgpu::RenderPipeline; 3]) -> Self {
+        let air = gpu.artboard(size.map(|side| side.div_ceil(TILE)));
         let stored = [(); 3].map(|_| gpu.artboard(size));
         let painted = gpu.artboard(size);
         let mut all = both.to_vec();
+        all.push(wgpu::BindingResource::TextureView(&air));
+        let look_group = gpu.bind(&look.get_bind_group_layout(0), &all);
         all.extend(stored.iter().map(wgpu::BindingResource::TextureView));
         let paint_group = gpu.bind(&paint.get_bind_group_layout(0), &all);
         all.push(wgpu::BindingResource::TextureView(&painted));
         let smooth_group = gpu.bind(&smooth.get_bind_group_layout(0), &all);
-        Self { stored, painted, paint_group, smooth_group }
+        Self { air, stored, painted, look_group, paint_group, smooth_group }
     }
 }
 

@@ -1,3 +1,5 @@
+// 00 - practice
+
 use render;
 use sound;
 use hash;
@@ -29,7 +31,9 @@ fn paint() -> vec3f {
 
     return mix_oklab(color, vec3f(1.0), length(SURFACE.gloss));
 
-    // return vec3f(SURFACE.position.xz, 0.0);
+    // let shapes = SURFACE.position.xz;
+
+    // return vec3f(shapes, 0.0);
 }
 
 struct Ripple {
@@ -44,7 +48,6 @@ fn ripple_amplitude(ripple: Ripple) -> f32 {
 fn ripple_pitch(ripple: Ripple) -> f32 {
     return 1.0 + 2.0 * random(u32(ripple.time * 23489237.0));
 }
-
 
 struct SceneState {
     clicks: u32,
@@ -67,39 +70,36 @@ fn update_scene() -> SceneState {
     return next;
 }
 
+const STEEPEST = 1.0;
+
 fn scene(p: vec3f) -> Surface {
-    var water = mat_surface(sdf_heightmap(p), vec3f(1.0), 0.33, 0.0);
+    var height = 0.0;
+    var drops = FAR;
 
     for (var i = 0u; i < 8u; i++) {
-        let r = SCENE_STATE.ripples[i];
-        let drop = sdf_sphere(p - vec3f(r.position.x, -30.0 * since(r.time + 0.1), r.position.y), 0.5 * ripple_amplitude(r));
-
-        water = op_smooth_union(water, mat_surface(drop, vec3f(1.0), 0.3, 0.0), 0.2);
+        let r = SCENE_STATE.ripples[(SCENE_STATE.ripple - i) % 8u]; // the newest first
+        if (since(r.time) > 3.0) { break; } // died out, and so have the ones before it
+        height += ripple(p.xz, r);
+        drops = min(drops, drop(p, r));
     }
 
-    return water;
+    let water = (p.y - height) / sqrt(1.0 + STEEPEST * STEEPEST);
+    return op_smooth_union(
+        mat_surface(water, vec3f(1.0), 0.33, 0.0),
+        mat_glass(drops, vec3f(1.0), 1.0, 1.333), 0.2);
+}
+
+fn drop(p: vec3f, ripple: Ripple) -> f32 {
+    let height = -30.0 * since(ripple.time + 0.1);
+    return sdf_sphere(p - vec3f(ripple.position.x, height, ripple.position.y), 0.5 * ripple_amplitude(ripple));
 }
 
 fn ripple(p: vec2f, ripple: Ripple) -> f32 {
     let d = length(vec3f(p - ripple.position, 0.2)) + 4.0;
     let x = 7.0 * ripple_pitch(ripple) * since(ripple.time) - d;
-    let amplitude = 10.0 * ripple_amplitude(ripple) * exp(-length(x) - length(0.5 * d));
+    let amplitude = 25.0 * ripple_amplitude(ripple) * exp(-length(x) - length(0.5 * d));
 
     return amplitude * sin(ripple_pitch(ripple) * x);
-}
-
-fn heightmap(p: vec2f) -> f32 {
-    var height = 0.0;
-    for (var i = 0u; i < 8u; i++) {
-        height += ripple(p, SCENE_STATE.ripples[i]);
-    }
-    return height;
-}
-
-const STEEPEST = 1.0;
-
-fn sdf_heightmap(p: vec3f) -> f32 {
-    return (p.y - heightmap(p.xz)) / sqrt(1.0 + STEEPEST * STEEPEST);
 }
 
 fn lights(p: vec3f, i: u32) -> Light {

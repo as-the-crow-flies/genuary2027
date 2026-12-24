@@ -212,7 +212,7 @@ poster. The wasm is about 180 KB gzipped.
   banding after Instagram's compression) for stills and video. So the desktop, the phone and
   the video show the same picture.
 - **Speed.** Live, the artboard is at most as large as the screen shows it, and it shrinks until
-  the device makes 60 fps (`Pace` in `src/clock.rs`), so phones keep up. Stills and video are
+  the device makes 60 fps, or 120 if a slightly smaller picture is enough (`Pace` in `src/clock.rs`), so phones keep up. Stills and video are
   always 1080 × 1080. What costs time is shadows: a march per light per pixel. Fewer lights,
   and a `scene` with fewer shapes, are what makes a day fast.
 - **Time.** Live, `FRAME.time` moves on by the real time between display refreshes, at any

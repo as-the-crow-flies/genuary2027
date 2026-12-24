@@ -34,17 +34,24 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - Anti-aliasing is in `smooth_pass` in `shaders/render.wgsl`: more rays where the
   painted picture shows contrast. No jitter between frames (it shimmers) and no coverage from distances (it
   only knows outlines): both were tried.
-- Three passes: `look_pass` stores what a pixel sees (`Visible`), `paint_pass` paints it, `smooth_pass` looks and paints
+- Four passes: `air_pass` finds, for tiles of 8 x 8 pixels, how far there is only air; `look_pass` starts there and stores what a pixel sees (`Visible`), `paint_pass` paints it, `smooth_pass` looks and paints
   again at edges. `paint` reads `SURFACE`, or any pixel with `surface_at`.
 - Phones are short of memory bandwidth, so store little: three textures, 24 bytes per pixel. What follows from
   the pixel (`ray`, `position`) is worked out again. The distance is in two parts, as 16 bits are too coarse.
+- `air_pass` trusts only half of a distance: `scene` often promises more air than there is, and then the tiles
+  show. After a change, compare many frames, also with things that melt together.
+- A hit is exact (`march` draws a line through the last two distances, `slope` does the last bit): a point just
+  under the surface shades itself, and makes bands or dark patches.
+- Loops in a day must end: natively wgpu's check on that is off (`src/gpu.rs`), as it took a sixth of the time.
+- No `lto`: speed of building goes before the size of the .wasm.
 - `Surface` is what `scene` returns, and is copied at every step: nothing for `paint` goes in there.
 - What a day reads besides its arguments is global and in capitals, so it isn't taken for a local: `FRAME`,
   `SCENE_STATE`, `SURFACE`. `painted`, `ahead` and the stored textures are for the kit only.
 - The state is only changed by returning the next one. `update_pass` writes `state_next`, which is copied to
   `SCENE_STATE`. Every pass binds that, used or not (`_ = &SCENE_STATE`).
 - Don't hand a state with an array to `scene` as an argument: it is copied at every step, and was 60% slower.
-- A loop in `scene` runs at every step: collect distances (`min`), not `Surface`s, and skip what is empty.
+- A loop in `scene` runs at every step: collect distances (`min`), not `Surface`s, and skip what is empty. Keep
+  a list with the newest first, and `break` at the first that is over: day 00 got twice as fast.
 - `union` is a reserved word in WGSL, so operations are `op_...`. Shapes are `sdf_...` and materials
   `mat_...`, so a day can call its own things `box` or `glass`. Arguments: what stays comes first.
 - `scene` has no lights in it, so they cast no shadow; `seen` has both. A light is only its distance,

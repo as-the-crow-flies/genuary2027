@@ -182,10 +182,16 @@ fn seen(p: vec3f) -> Surface {
     return nearest;
 }
 
-fn normal(p: vec3f, reach: f32) -> vec3f {
-    let e = vec2f(1.0, -1.0) * reach;
-    return normalize(e.xyy * seen(p + e.xyy).distance + e.yyx * seen(p + e.yyx).distance
-                   + e.yxy * seen(p + e.yxy).distance + e.xxx * seen(p + e.xxx).distance);
+// How the distance changes around p (xyz), and the distance itself (w), from four points. The direction of the change
+// is the normal. It is 1 long, but less where a day's distance is less than the real one: in what is
+// melted together, or scaled down to be safe.
+fn slope(p: vec3f, reach: f32) -> vec4f {
+    let e = vec2f(1.0, -1.0);
+    let a = seen(p + reach * e.xyy).distance;
+    let b = seen(p + reach * e.yyx).distance;
+    let c = seen(p + reach * e.yxy).distance;
+    let d = seen(p + reach * e.xxx).distance;
+    return 0.25 * vec4f((e.xyy * a + e.yyx * b + e.yxy * c + e.xxx * d) / reach, a + b + c + d);
 }
 
 // ---- Shadow, and light through things ----
@@ -442,26 +448,36 @@ fn tolerance(t: f32) -> f32 {
     return 0.0002 + 0.25 * pixel * t;
 }
 
+struct Hit {
+    surface: f32, // how far the surface is, or FAR
+    inside: f32,  // and a point just inside, to see what it is
+}
+
 // How far a ray goes from `eye` until it hits something, or leaves the glass it is `inside`.
-// `before` is how far the light went before `eye`.
-fn march(eye: vec3f, ray: vec3f, before: f32, inside: bool) -> f32 {
-    var t = 0.0;
+// Up to `start` there is only air. `before` is how far the light went before `eye`.
+fn march(eye: vec3f, ray: vec3f, start: f32, before: f32, inside: bool) -> Hit {
+    var t = start;
+    var last = 0.0; // the previous distance
+    var step = 0.0;
     for (var i = 0; i < STEPS && t < FAR; i++) {
-        let p = eye + t * ray;
-        let s = seen(p);
+        let s = seen(eye + t * ray);
         var d = s.distance;
         if (inside) {
-            if (!is_glass(s)) { return t; } // something touches the glass
+            if (!is_glass(s)) { return Hit(t, t); } // something touches the glass
             d = -s.distance;
         }
         let deep = tolerance(before + t);
-        if (d < -deep) { return t; }
-        t += d + 2.0 * deep;
+        // The surface is where a line through the last two distances is 0. That also holds when a day's
+        // distance is less than the real one.
+        if (d < -deep) { return Hit(t + step * d / max(last - d, 0.02 * step + 1e-9), t); }
+        last = d;
+        step = d + 2.0 * deep;
+        t += step;
     }
-    return FAR;
+    return Hit(FAR, FAR);
 }
 
-fn trace(camera: vec3f, towards: vec3f) -> Visible {
+fn trace(camera: vec3f, towards: vec3f, start: f32) -> Visible {
     var g: Visible;           // the first thing the ray meets
     var first: vec4f;         // the fog before it: what that adds, and leaves
     var light = vec3f(0.0);   // from further on, through glass
@@ -474,10 +490,13 @@ fn trace(camera: vec3f, towards: vec3f) -> Visible {
     var medium = mat_surface(0.0, vec3f(0.0), 0.0, 0.0);
 
     for (var i = 0; i < LAYERS; i++) {
-        let t = march(eye, ray, before, inside);
+        let hit = march(eye, ray, select(0.0, start, i == 0), before, inside);
+        let t = hit.surface;
         var p = eye + t * ray;
-        let s = seen(p);
-        let n = normal(p, 0.5 * tolerance(before + t));
+        let s = seen(eye + hit.inside * ray);
+        let slope = slope(p, 0.5 * tolerance(before + t));
+        let n = normalize(slope.xyz);
+        p -= slope.w / max(length(slope.xyz), 0.1) * n; // the last bit: onto the surface
 
         if (inside) {
             through *= pow(medium.colour, vec3f(t / medium.depth));
@@ -486,7 +505,7 @@ fn trace(camera: vec3f, towards: vec3f) -> Visible {
             let out = refract(ray, -n, medium.index);
             inside = all(out == vec3f(0.0));
             ray = select(out, reflect(ray, -n), inside);
-            eye = p - s.distance * n;
+            eye = p;
             before += t;
             continue;
         }
@@ -504,14 +523,12 @@ fn trace(camera: vec3f, towards: vec3f) -> Visible {
         let shines = t >= FAR || s.id < 0.0; // the sky or a light
         var shaded = Shaded(vec3f(0.0), select(s.emission, sky(ray), t >= FAR), 0.0, 0.0);
         if (!shines) {
-            p -= s.distance * n;
-            p -= seen(p).distance * n; // again: a day's distance may be less than the real one
             shaded = shade(p, -ray, n, s);
         }
 
         if (i == 0) {
             first = vec4f(fog, clear);
-            // Where the ray itself meets it: p is moved along the normal.
+            // Where the ray itself meets it, as p is moved along the normal.
             let along = dot(p - camera, n) / min(dot(ray, n), -0.05);
             g.distance = select(clamp(along, t - 0.01 * t, t + 0.01 * t), FAR, t >= FAR);
             g.position = camera + g.distance * ray;
@@ -553,8 +570,8 @@ fn ray_at(position: vec2f) -> vec3f {
 }
 
 // What is at a pixel of the picture.
-fn look(position: vec2f) -> Visible {
-    var s = trace(camera().eye, ray_at(position));
+fn look(position: vec2f, start: f32) -> Visible {
+    var s = trace(camera().eye, ray_at(position), start);
     s.pixel = on_paper(position);
     return s;
 }
@@ -573,11 +590,37 @@ fn on_paper(position: vec2f) -> vec2f {
 @compute @workgroup_size(1)
 fn update_pass() {
     _ = &SCENE_STATE; // bound, also when the day doesn't look at it
-    SURFACE = look(FRAME.pointer);
+    SURFACE = look(FRAME.pointer, 0.0);
     state_next = update_scene();
 }
 
-// ---- First pass: one ray per pixel, and what it sees is stored ----
+// ---- First pass: how far there is only air, for tiles of pixels ----
+
+const TILE = 8.0; // pixels along a side; as in src/scene.rs
+
+// Marches a cone around all rays of a tile, so that those don't each start at the camera.
+@fragment
+fn air_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    _ = &SCENE_STATE;
+    let ray = ray_at(position.xy * TILE);
+    let eye = camera().eye;
+    let wide = (0.7072 * TILE + 1.0) * 2.0 / (min(FRAME.size.x, FRAME.size.y) * camera().zoom);
+    var t = 0.0;
+    for (var i = 0; i < STEPS && t < FAR; i++) {
+        let free = 0.5 * seen(eye + t * ray).distance - wide * t; // half: it may be more than the real one
+        if (free < 0.0005 * t) { break; }
+        t += free / (1.0 + wide);
+    }
+    return vec4f(0.998 * t); // 16 bits: never round up
+}
+
+@group(0) @binding(2) var air: texture_2d<f32>;
+
+fn air_at(position: vec2f) -> f32 {
+    return textureLoad(air, vec2i(position / TILE), 0).r;
+}
+
+// ---- Second pass: one ray per pixel, and what it sees is stored ----
 
 struct Stored {
     @location(0) colour: vec4f, // and the shadow
@@ -588,17 +631,17 @@ struct Stored {
 @fragment
 fn look_pass(@builtin(position) position: vec4f) -> Stored {
     _ = &SCENE_STATE;
-    let s = look(position.xy);
+    let s = look(position.xy, air_at(position.xy));
     let most = vec3f(60000.0); // that fits in 16 bits
     let far = unpack2x16float(pack2x16float(vec2f(s.distance))).x;
     return Stored(vec4f(min(s.colour, most), s.shadow), vec4f(min(s.gloss, most), s.distance - far), vec4f(s.normal * (2.0 + s.id), far));
 }
 
-// ---- Second pass: painted ----
+// ---- Third pass: painted ----
 
-@group(0) @binding(2) var colours: texture_2d<f32>;
-@group(0) @binding(3) var glosses: texture_2d<f32>;
-@group(0) @binding(4) var shapes: texture_2d<f32>;
+@group(0) @binding(3) var colours: texture_2d<f32>;
+@group(0) @binding(4) var glosses: texture_2d<f32>;
+@group(0) @binding(5) var shapes: texture_2d<f32>;
 
 fn within(pixel: vec2i) -> vec2i {
     return clamp(pixel, vec2i(0), vec2i(FRAME.size) - 1);
@@ -621,16 +664,17 @@ fn surface_at(pixel: vec2f) -> Visible {
 @fragment
 fn paint_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     _ = &SCENE_STATE;
+    _ = air;
     SURFACE = surface_at(on_paper(position.xy));
     return vec4f(paint(), 1.0);
 }
 
-// ---- Third pass: more rays where a pixel differs from its neighbours ----
+// ---- Fourth pass: more rays where a pixel differs from its neighbours ----
 
 const RAYS = 5;        // for a pixel on an edge, the first one included
 const CONTRAST = 0.05; // what counts as an edge, of 1
 
-@group(0) @binding(5) var painted: texture_2d<f32>;
+@group(0) @binding(6) var painted: texture_2d<f32>;
 
 // Whatever makes the edge: an outline, a pattern, a shadow, something behind glass. The rays are
 // the same every frame, so nothing shimmers. They are averaged after `paint`, as a mix of
@@ -651,11 +695,12 @@ fn smooth_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
         high = max(high, c);
     }
     if (any(high - low >= vec3f(CONTRAST))) {
+        let start = air_at(position.xy);
         for (var i = 1; i < RAYS; i++) {
             // Spread evenly over the pixel; the first went through the middle.
             // http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
             let point = position.xy + fract(0.5 + f32(i) * vec2f(0.7548777, 0.5698403)) - 0.5;
-            SURFACE = look(point);
+            SURFACE = look(point, start);
             sum += paint();
         }
         sum /= f32(RAYS);

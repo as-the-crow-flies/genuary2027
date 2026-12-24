@@ -50,10 +50,14 @@ impl Gpu {
     }
 
     pub fn module(&self, source: String) -> wgpu::ShaderModule {
-        self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let descriptor = wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(source.into()),
-        })
+        };
+        // Natively, wgpu counts the rounds of every loop to stop endless ones: a sixth of the time.
+        let checks = wgpu::ShaderRuntimeChecks { force_loop_bounding: false, ..wgpu::ShaderRuntimeChecks::checked() };
+        // Safety: the shaders are our own, and their loops end.
+        unsafe { self.device.create_shader_module_trusted(descriptor, checks) }
     }
 
     pub fn compute(&self, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {

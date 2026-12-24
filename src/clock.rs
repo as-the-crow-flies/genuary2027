@@ -106,17 +106,22 @@ pub struct Pace {
     times: Vec<f32>,
     /// The scale and the time per frame before the last change.
     before: Option<(f32, f32)>,
+    /// Tried for more than 60 fps.
+    tried: bool,
     done: bool,
 }
 
 impl Pace {
     /// Slower than this (seconds) is too slow: 60 fps, with some room.
     const SLOW: f32 = 1.0 / 50.0;
+    /// What fast screens (120 Hz) can do, but only for a slightly smaller picture.
+    const FAST: f32 = 1.0 / 100.0;
     const FRAMES: usize = 20;
     const LEAST: f32 = 0.3;
+    const LEAST_FAST: f32 = 0.75;
 
     pub fn new() -> Self {
-        Self { scale: 1.0, times: Vec::new(), before: None, done: false }
+        Self { scale: 1.0, times: Vec::new(), before: None, tried: false, done: false }
     }
 
     /// A frame took `dt`.
@@ -130,19 +135,28 @@ impl Pace {
         self.times.sort_by(f32::total_cmp);
         let time = self.times[Self::FRAMES / 2];
         self.times.clear();
-        if time < Self::SLOW {
+        if time < Self::FAST || time < Self::SLOW && self.tried {
             self.before = None;
             return;
         }
+        let aim = if time < Self::SLOW { Self::FAST } else { Self::SLOW };
         match self.before {
             // Fewer pixels didn't help: the screen itself is slow (low power mode), so go back.
             Some((scale, last)) if last < 0.9 * MAX_DT && time > 0.9 * last => {
                 self.scale = scale;
-                self.done = true;
+                self.before = None;
+                self.tried = true;
+                self.done = last >= Self::SLOW;
             }
             _ => {
+                let scale = self.scale * (aim / time).sqrt().clamp(0.5, 0.85);
+                if aim == Self::FAST && scale < Self::LEAST_FAST {
+                    self.tried = true;
+                    self.before = None;
+                    return;
+                }
                 self.before = Some((self.scale, time));
-                self.scale *= (Self::SLOW / time).sqrt().clamp(0.5, 0.85);
+                self.scale = scale;
                 if self.scale < Self::LEAST {
                     self.scale = Self::LEAST;
                     self.done = true;
@@ -199,7 +213,14 @@ mod tests {
     #[test]
     fn fast_devices_draw_all_pixels() {
         assert_eq!(settle(0.010, 1.0 / 60.0), 1.0);
-        assert_eq!(settle(0.010, 1.0 / 120.0), 1.0);
+        assert_eq!(settle(0.008, 1.0 / 120.0), 1.0);
+    }
+
+    #[test]
+    fn a_little_smaller_reaches_120_fps_but_not_much_smaller() {
+        let scale = settle(0.010, 1.0 / 120.0);
+        assert!((0.75..1.0).contains(&scale) && 0.010 * scale * scale <= 1.0 / 120.0, "{scale}");
+        assert_eq!(settle(0.016, 1.0 / 120.0), 1.0);
     }
 
     #[test]
