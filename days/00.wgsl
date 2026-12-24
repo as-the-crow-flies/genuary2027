@@ -27,19 +27,19 @@ fn paint() -> vec3f {
     let r = refract(SURFACE.ray, SURFACE.normal, 0.5);
     let factor = dot(r, vec3f(0.0, -1.0, 1.3));
 
-    let wave = -0.33 + sin(0.3 * SURFACE.pixel.y - 50.0 * SURFACE.position.y);
+    let wave = sin(0.3 * SURFACE.pixel.y - 20.0 * SURFACE.position.y);
     let stripes = saturate(0.5 + 5.0 * wave);
 
     var color = mix_oklab(
         vec3f(oklch(1.0, 0.7, 0.52 * PI)),
-        vec3f(oklch(0.05, 0.15, 1.5 * PI)),
+        vec3f(oklch(0.05, 0.18, 1.2 * PI)),
         factor
     );
 
     color = mix_oklab(
         vec3f(0.0),
         color,
-        smoothstep(0.0, 0.4, factor)
+        smoothstep(0.0, 0.5, factor)
     );
 
     color = mix_oklab(
@@ -47,8 +47,6 @@ fn paint() -> vec3f {
         vec3f(1.0, 0.5, 0.0),
         length(SURFACE.gloss)
     );
-
-    // return vec3f(SURFACE.gloss);
 
     return tonemap(1.5 * color * stripes);
 }
@@ -63,11 +61,11 @@ struct Ripple {
 
 fn new_ripple(position: vec2f, time: f32, seed: u32) -> Ripple {
     let r = random3(seed);
-    return Ripple(position, time + 0.3, 0.2 + 0.2 * r.x, 2.0 + r.y, 4.0 + 6.0 * r.z);
+    return Ripple(position, time + 0.3, 0.2 + 0.2 * r.x, 2.0 + 2.0 * r.y, 4.0 + 6.0 * r.z);
 }
 
-const MAX_RIPPES = 10u;
-const DROPS = 40u;
+const MAX_RIPPES = 4u;
+const DROPS = 30u;
 
 struct SceneState {
     clicks: u32,
@@ -88,7 +86,7 @@ fn update_scene() -> SceneState {
         let ago = LOOP * fract(phase(FRAME.time) - moment);
         if (ago < FRAME.dt) {
             next.ripple += 1;
-            let position = vec2f(0.0, -3.0) + 10.0 * random_disc(random2(8991u + i));
+            let position = vec2f(0.0, -5.0) + 5.0 * random_disc(random2(8991u + i));
             next.ripples[next.ripple % MAX_RIPPES] = new_ripple(position, FRAME.time - ago, 200u + i);
         }
     }
