@@ -27,14 +27,15 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 ## Conventions
 
 - `shaders/render.wgsl` has the entry point and calls what a day defines: `LOOP`, `FOG`,
-  `LIGHTS`, `SceneState`, `update_scene`, `camera`, `sun`, `sky`, `scene`, `lights`,
+  `LIGHTS`, `SHADOWS`, `SceneState`, `update_scene`, `camera`, `sun`, `sky`, `scene`, `lights`,
   `paint`. It is only validated through a day.
 - `src/scene.rs` reads the line `const LOOP: f32 = 8.0;` as text, for the length of a recording.
 - The first line of a day, `// 07 · Title`, is its title in the gallery.
 - Anti-aliasing is in `smooth_pass` in `shaders/render.wgsl`: more rays where the
-  painted picture shows contrast. No jitter between frames (it shimmers) and no coverage from distances (it
+  painted picture has an edge. No jitter between frames (it shimmers) and no coverage from distances (it
   only knows outlines): both were tried.
-- Four passes: `air_pass` finds, for tiles of 8 x 8 pixels, how far there is only air; `look_pass` starts there and stores what a pixel sees (`Visible`), `paint_pass` paints it, `smooth_pass` looks and paints
+- Four passes: `air_pass` finds, for tiles of 8 x 8 pixels, how far there is only air, also from there to the sun
+  (`Air`: a shadow ray stops where nothing can be in its way, which halved their steps); `look_pass` starts there and stores what a pixel sees (`Visible`), `paint_pass` paints it, `smooth_pass` looks and paints
   again at edges. `paint` reads `SURFACE`, or any pixel with `surface_at`.
 - Phones are short of memory bandwidth, so store little: three textures, 24 bytes per pixel. What follows from
   the pixel (`ray`, `position`) is worked out again. The distance is in two parts, as 16 bits are too coarse.
@@ -60,6 +61,12 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   jumps in the middle of a ring.
 - `lights` gives one light: an array of them all, at every step, is slower.
 - `natural` must keep giving the physical picture: compare day 00 before and after.
+- An edge is where a pixel isn't halfway between its neighbours (`smooth_pass`). Contrast alone also takes steep
+  ramps for edges, and each costs four more rays.
+- `Pace` takes from the time between frames whether it is too slow, and from the GPU's own time how much: the first
+  is a whole number of refreshes, so on its own it got phones stuck at 30 fps.
+- `SHADOWS = false` skips the marches to the sun and lights, but not those of translucent things: they are the material.
+- `random` in `scene` is rolled at every step: keep the number in the state.
 - Dense patterns are slow: each dot is an edge that asks for more rays.
 - `shaders/sound.wgsl` assumes nothing about what drives a sound: clicks, strings and scales are the
   day's own. It keeps nothing from sample to sample.

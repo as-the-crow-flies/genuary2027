@@ -1,8 +1,9 @@
 //! The window, the input and the frame loop.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -120,6 +121,8 @@ struct State {
     pace: Pace,
     /// The GPU is at work on a picture. Only one at a time: the sound would wait behind them all.
     busy: Arc<AtomicBool>,
+    /// How long it worked on the last one: seconds, as the bits of an `f32`.
+    work: Arc<AtomicU32>,
     speaker: Speaker,
     /// While it plays.
     playing: Option<Together>,
@@ -205,6 +208,7 @@ impl ApplicationHandler for App {
             clock: Clock::new(FPS),
             pace,
             busy: Default::default(),
+            work: Default::default(),
             speaker,
             playing: None,
             overlay: false,
@@ -343,7 +347,7 @@ impl State {
         let Some(mut dt) = self.clock.tick() else {
             return true;
         };
-        self.pace.frame(dt);
+        self.pace.frame(dt, f32::from_bits(self.work.load(Ordering::Relaxed)));
         self.fit();
         if let Some(playing) = self.playing {
             dt = playing.drift(self.speaker.now(), self.frame.time, dt);
@@ -398,8 +402,11 @@ impl State {
         };
         self.finish.draw(&self.gpu, Out::Screen, &self.artboard, &view, params);
         self.busy.store(true, Ordering::Relaxed);
-        let busy = self.busy.clone();
-        self.gpu.queue.on_submitted_work_done(move || busy.store(false, Ordering::Relaxed));
+        let (busy, work, start) = (self.busy.clone(), self.work.clone(), Instant::now());
+        self.gpu.queue.on_submitted_work_done(move || {
+            work.store(start.elapsed().as_secs_f32().to_bits(), Ordering::Relaxed);
+            busy.store(false, Ordering::Relaxed);
+        });
         self.window.pre_present_notify();
         self.gpu.queue.present(texture);
         true

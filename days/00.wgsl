@@ -8,6 +8,7 @@ use colour;
 const LOOP: f32 = 8.0;
 const FOG: f32 = 0.00;
 const LIGHTS: u32 = 0u;
+const SHADOWS: bool = false; // true is slower
 
 fn camera() -> Camera {
     return Camera(vec3f(0.0, 5.0, 4.0), vec3f(0.0, 0.0, 0.0), 1.0);
@@ -25,7 +26,7 @@ fn paint() -> vec3f {
     let r = refract(SURFACE.ray, SURFACE.normal, 0.5);
     let factor = saturate(1.0 - dot(r, vec3f(0.0, -1.0, 1.0)));
     let color = from_oklch(vec3f(
-        (0.5 + 0.5 * SURFACE.shadow) * factor,
+        factor,
         0.2 * (1.0 - 0.5 * factor),
         0.9 * PI + 2.5 * PI * factor));
 
@@ -39,14 +40,15 @@ fn paint() -> vec3f {
 struct Ripple {
     position: vec2f,
     time: f32,
+    amplitude: f32,
+    pitch: f32,
 }
 
-fn ripple_amplitude(ripple: Ripple) -> f32 {
-    return 0.5 + 0.5 * random(u32(ripple.time * 1231239.0));
-}
-
-fn ripple_pitch(ripple: Ripple) -> f32 {
-    return 1.0 + 2.0 * random(u32(ripple.time * 23489237.0));
+fn new_ripple(position: vec2f) -> Ripple {
+    let time = FRAME.time + 0.3;
+    let amplitude = 0.5 + 0.5 * random(u32(time * 1231239.0));
+    let pitch = 1.0 + 2.0 * random(u32(time * 23489237.0));
+    return Ripple(position, time, amplitude, pitch);
 }
 
 struct SceneState {
@@ -60,12 +62,12 @@ fn update_scene() -> SceneState {
     if (FRAME.clicks != SCENE_STATE.clicks) {
         next.clicks = FRAME.clicks;
         next.ripple += 1;
-        next.ripples[next.ripple % 8u] = Ripple(SURFACE.position.xz, FRAME.time + 0.3);
+        next.ripples[next.ripple % 8u] = new_ripple(SURFACE.position.xz);
     }
     if (random(u32(FRAME.time * 23238.0)) > 0.99) {
         next.ripple += 1;
         let position = vec2f(0.0, -3.0) + 10.0 * random_disc(random2(u32(FRAME.time * 213812.0)));
-        next.ripples[next.ripple % 8u] = Ripple(position, FRAME.time + 0.3);
+        next.ripples[next.ripple % 8u] = new_ripple(position);
     }
     return next;
 }
@@ -91,15 +93,15 @@ fn scene(p: vec3f) -> Surface {
 
 fn drop(p: vec3f, ripple: Ripple) -> f32 {
     let height = -30.0 * since(ripple.time + 0.1);
-    return sdf_sphere(p - vec3f(ripple.position.x, height, ripple.position.y), 0.5 * ripple_amplitude(ripple));
+    return sdf_sphere(p - vec3f(ripple.position.x, height, ripple.position.y), 0.5 * ripple.amplitude);
 }
 
 fn ripple(p: vec2f, ripple: Ripple) -> f32 {
     let d = length(vec3f(p - ripple.position, 0.2)) + 4.0;
-    let x = 7.0 * ripple_pitch(ripple) * since(ripple.time) - d;
-    let amplitude = 25.0 * ripple_amplitude(ripple) * exp(-length(x) - length(0.5 * d));
+    let x = 7.0 * ripple.pitch * since(ripple.time) - d;
+    let amplitude = 25.0 * ripple.amplitude * exp(-length(x) - length(0.5 * d));
 
-    return amplitude * sin(ripple_pitch(ripple) * x);
+    return amplitude * sin(ripple.pitch * x);
 }
 
 fn lights(p: vec3f, i: u32) -> Light {
@@ -114,7 +116,7 @@ fn sound(t: f32) -> vec2f {
         if (ripple.time == 0.0) { continue; } // none yet
 
         let dist = distance(camera().eye, vec3f(ripple.position.x, 0.0, ripple.position.y));
-        let amplitude = ripple_amplitude(ripple) * exp(-0.1 * dist);
+        let amplitude = ripple.amplitude * exp(-0.1 * dist);
 
         x += amplitude * droplet(ripple);
     }
@@ -123,7 +125,7 @@ fn sound(t: f32) -> vec2f {
 
 fn droplet(ripple: Ripple) -> f32 {
     let age = since(ripple.time);
-    let pitch = 110.0 + 220.0 * ripple_pitch(ripple);
+    let pitch = 110.0 + 220.0 * ripple.pitch;
     let fade = 0.1 * pitch;
     let rise = 8.0 + 8.0 * random(u32(2.0 * ripple.time));
 

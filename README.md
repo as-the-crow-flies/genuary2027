@@ -23,6 +23,7 @@ use render;
 const LOOP: f32 = 8.0;   // seconds
 const FOG: f32 = 0.05;   // light scattered per unit of distance
 const LIGHTS: u32 = 1u;
+const SHADOWS: bool = true; // false is faster
 
 struct SceneState { clicks: u32 } // what to remember: see below
 
@@ -213,7 +214,7 @@ poster. The wasm is about 180 KB gzipped.
   the video show the same picture.
 - **Speed.** Live, the artboard is at most as large as the screen shows it, and it shrinks until
   the device makes 60 fps, or 120 if a slightly smaller picture is enough (`Pace` in `src/clock.rs`), so phones keep up. Stills and video are
-  always 1080 × 1080. What costs time is shadows: a march per light per pixel. Fewer lights,
+  always 1080 × 1080. What costs time is shadows: a march per light per pixel, unless `SHADOWS` is `false`. Fewer lights,
   and a `scene` with fewer shapes, are what makes a day fast.
 - **Time.** Live, `FRAME.time` moves on by the real time between display refreshes, at any
   refresh rate. A recording steps exactly 1/60 s per frame.

@@ -4,6 +4,7 @@
 //   const LOOP: f32      seconds of the loop
 //   const FOG: f32       how much light the air scatters away, per unit of distance
 //   const LIGHTS: u32    how many lights there are
+//   const SHADOWS: bool  whether things cast shadows; without is faster
 //   struct SceneState    what to remember from picture to picture; it starts as zeros
 //
 //   fn update_scene() -> SceneState     the next state, before every picture
@@ -210,6 +211,7 @@ struct Arrives {
 //
 // Translucent things: adds up how much of the cone they fill on the way.
 fn arrives(p: vec3f, towards: vec3f, size: f32, far: f32, soft: bool) -> Arrives {
+    if (!SHADOWS && !soft) { return Arrives(vec3f(1.0), vec3f(1.0)); }
     let widths = vec2f(size, select(size, max(size, BROAD), soft));
     var seen = 1.0;
     var thick = vec2f(0.0);   // through translucent things, in depths, for both cones
@@ -334,7 +336,7 @@ fn brightness(c: vec3f) -> f32 {
 }
 
 // The light that leaves p towards v.
-fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> Shaded {
+fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface, air: Air) -> Shaded {
     let soft = s.depth > 0.0 && !is_glass(s);
     var diffuse = s.colour * (1.0 - s.metal);
     let head_on = reflects(s);
@@ -356,7 +358,8 @@ fn shade(p: vec3f, v: vec3f, n: vec3f, s: Surface) -> Shaded {
     let sunlight = sun();
     let towards = normalize(sunlight.towards);
     if (any(sunlight.colour > vec3f(0.0)) && (soft || dot(n, towards) > 0.0)) {
-        let light = arrives(start, towards, sunlight.size, FAR, soft);
+        let far = select(FAR, air.lit, !soft && distance(p, air.centre) < 0.9 * air.size);
+        let light = arrives(start, towards, sunlight.size, far, soft);
         let arriving = sunlight.colour * max(dot(n, towards), 0.0);
         sum.diffuse += arriving * light.straight * diffuse;
         // The gloss shows a sun of this size.
@@ -477,7 +480,7 @@ fn march(eye: vec3f, ray: vec3f, start: f32, before: f32, inside: bool) -> Hit {
     return Hit(FAR, FAR);
 }
 
-fn trace(camera: vec3f, towards: vec3f, start: f32) -> Visible {
+fn trace(camera: vec3f, towards: vec3f, air: Air) -> Visible {
     var g: Visible;           // the first thing the ray meets
     var first: vec4f;         // the fog before it: what that adds, and leaves
     var light = vec3f(0.0);   // from further on, through glass
@@ -490,7 +493,7 @@ fn trace(camera: vec3f, towards: vec3f, start: f32) -> Visible {
     var medium = mat_surface(0.0, vec3f(0.0), 0.0, 0.0);
 
     for (var i = 0; i < LAYERS; i++) {
-        let hit = march(eye, ray, select(0.0, start, i == 0), before, inside);
+        let hit = march(eye, ray, select(0.0, air.start, i == 0), before, inside);
         let t = hit.surface;
         var p = eye + t * ray;
         let s = seen(eye + hit.inside * ray);
@@ -523,7 +526,7 @@ fn trace(camera: vec3f, towards: vec3f, start: f32) -> Visible {
         let shines = t >= FAR || s.id < 0.0; // the sky or a light
         var shaded = Shaded(vec3f(0.0), select(s.emission, sky(ray), t >= FAR), 0.0, 0.0);
         if (!shines) {
-            shaded = shade(p, -ray, n, s);
+            shaded = shade(p, -ray, n, s, air);
         }
 
         if (i == 0) {
@@ -570,8 +573,8 @@ fn ray_at(position: vec2f) -> vec3f {
 }
 
 // What is at a pixel of the picture.
-fn look(position: vec2f, start: f32) -> Visible {
-    var s = trace(camera().eye, ray_at(position), start);
+fn look(position: vec2f, air: Air) -> Visible {
+    var s = trace(camera().eye, ray_at(position), air);
     s.pixel = on_paper(position);
     return s;
 }
@@ -590,34 +593,67 @@ fn on_paper(position: vec2f) -> vec2f {
 @compute @workgroup_size(1)
 fn update_pass() {
     _ = &SCENE_STATE; // bound, also when the day doesn't look at it
-    SURFACE = look(FRAME.pointer, 0.0);
+    SURFACE = look(FRAME.pointer, Air());
     state_next = update_scene();
 }
 
-// ---- First pass: how far there is only air, for tiles of pixels ----
+// ---- First pass: where there is only air, for tiles of pixels ----
 
 const TILE = 8.0; // pixels along a side; as in src/scene.rs
 
-// Marches a cone around all rays of a tile, so that those don't each start at the camera.
+// What the rays of a tile needn't find out one by one.
+struct Air {
+    start: f32,    // up to here all of them go through air
+    centre: vec3f, // a ball around what the middle one hits
+    size: f32,
+    lit: f32,      // further than this from any point in it, nothing is between that and the sun
+}
+
 @fragment
 fn air_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     _ = &SCENE_STATE;
     let ray = ray_at(position.xy * TILE);
     let eye = camera().eye;
-    let wide = (0.7072 * TILE + 1.0) * 2.0 / (min(FRAME.size.x, FRAME.size.y) * camera().zoom);
+    let wide = tile_width();
+    // Half of every distance: it may be more than the real one.
     var t = 0.0;
     for (var i = 0; i < STEPS && t < FAR; i++) {
-        let free = 0.5 * seen(eye + t * ray).distance - wide * t; // half: it may be more than the real one
+        let free = 0.5 * seen(eye + t * ray).distance - wide * t;
         if (free < 0.0005 * t) { break; }
         t += free / (1.0 + wide);
     }
-    return vec4f(0.998 * t); // 16 bits: never round up
+    let start = 0.998 * t; // 16 bits: never round up
+    if (!SHADOWS) { return vec4f(start, 0.0, 0.0, 0.0); }
+
+    // The same towards the sun, for a cone as wide as the ball and the sun together.
+    let hit = march(eye, ray, start, 0.0, false).surface;
+    let size = BALL * wide * hit;
+    let sunlight = sun();
+    let towards = normalize(sunlight.towards);
+    var lit = size;
+    t = size;
+    for (var i = 0; i < STEPS && t < FAR && hit < FAR; i++) {
+        let free = 0.5 * scene(eye + hit * ray + t * towards).distance - size - sunlight.size * t;
+        t += max(free / (1.0 + sunlight.size), 0.1 * t);
+        if (free < 0.0) { lit = t; }
+    }
+    if (t < FAR) { lit = FAR; }
+    return vec4f(start, hit, 1.002 * lit, 0.0);
 }
 
-@group(0) @binding(2) var air: texture_2d<f32>;
+const BALL = 3.0; // times as wide as a tile: more, and it also holds surfaces at a low angle
 
-fn air_at(position: vec2f) -> f32 {
-    return textureLoad(air, vec2i(position / TILE), 0).r;
+fn tile_width() -> f32 { // at a distance of 1, half of it
+    return (0.7072 * TILE + 1.0) * 2.0 / (min(FRAME.size.x, FRAME.size.y) * camera().zoom);
+}
+
+@group(0) @binding(2) var tiles: texture_2d<f32>;
+
+fn air_at(position: vec2f) -> Air {
+    let tile = floor(position / TILE);
+    let found = textureLoad(tiles, vec2i(tile), 0);
+    let centre = camera().eye + found.y * ray_at((tile + 0.5) * TILE);
+    return Air(found.x, centre, BALL * tile_width() * found.y, found.z);
 }
 
 // ---- Second pass: one ray per pixel, and what it sees is stored ----
@@ -664,7 +700,7 @@ fn surface_at(pixel: vec2f) -> Visible {
 @fragment
 fn paint_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     _ = &SCENE_STATE;
-    _ = air;
+    _ = tiles;
     SURFACE = surface_at(on_paper(position.xy));
     return vec4f(paint(), 1.0);
 }
@@ -687,20 +723,22 @@ fn smooth_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     _ = shapes;
     let pixel = vec2i(position.xy);
     var sum = textureLoad(painted, pixel, 0).rgb;
-    var low = sqrt(sum);
-    var high = low;
-    for (var i = 0; i < 9; i++) {
-        let c = sqrt(textureLoad(painted, within(pixel + vec2i(i % 3, i / 3) - 1), 0).rgb);
-        low = min(low, c);
-        high = max(high, c);
+    // Next to an edge, a pixel isn't halfway between those on either side. In a smooth ramp it is.
+    let middle = sqrt(sum);
+    var jump = vec3f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let side = vec2i(i % 3, i / 3) - 1;
+        let a = sqrt(textureLoad(painted, within(pixel + side), 0).rgb);
+        let b = sqrt(textureLoad(painted, within(pixel - side), 0).rgb);
+        jump = max(jump, abs(a + b - 2.0 * middle));
     }
-    if (any(high - low >= vec3f(CONTRAST))) {
-        let start = air_at(position.xy);
+    if (any(jump >= vec3f(CONTRAST))) {
+        let air = air_at(position.xy);
         for (var i = 1; i < RAYS; i++) {
             // Spread evenly over the pixel; the first went through the middle.
             // http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
             let point = position.xy + fract(0.5 + f32(i) * vec2f(0.7548777, 0.5698403)) - 0.5;
-            SURFACE = look(point, start);
+            SURFACE = look(point, air);
             sum += paint();
         }
         sum /= f32(RAYS);

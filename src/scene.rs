@@ -154,7 +154,7 @@ const TILE: u32 = 8;
 
 /// What the passes leave for the next, at one size.
 struct Pictures {
-    /// How far there is only air, for every `TILE` x `TILE` pixels.
+    /// Where there is only air, for every `TILE` x `TILE` pixels.
     air: wgpu::TextureView,
     /// What the camera sees: `Stored` in `shaders/render.wgsl`.
     stored: [wgpu::TextureView; 3],

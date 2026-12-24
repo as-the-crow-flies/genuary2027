@@ -103,12 +103,12 @@ impl Together {
 pub struct Pace {
     /// Of all pixels, along a side.
     scale: f32,
+    /// Between frames, and what the GPU needed for one, in seconds.
     times: Vec<f32>,
-    /// The scale and the time per frame before the last change.
-    before: Option<(f32, f32)>,
-    /// Tried for more than 60 fps.
+    works: Vec<f32>,
+    /// The scale before trying for more than 60 fps.
+    before: Option<f32>,
     tried: bool,
-    done: bool,
 }
 
 impl Pace {
@@ -118,49 +118,44 @@ impl Pace {
     const FAST: f32 = 1.0 / 100.0;
     const FRAMES: usize = 20;
     const LEAST: f32 = 0.3;
-    const LEAST_FAST: f32 = 0.75;
+    const LEAST_FAST: f32 = 0.7;
+    /// How much of a refresh the GPU may work: the rest is for the browser.
+    const PART: f32 = 0.65;
 
     pub fn new() -> Self {
-        Self { scale: 1.0, times: Vec::new(), before: None, tried: false, done: false }
+        Self { scale: 1.0, times: Vec::new(), works: Vec::new(), before: None, tried: false }
     }
 
-    /// A frame took `dt`.
-    pub fn frame(&mut self, dt: f32) {
+    /// A frame came `dt` after the last, for which the GPU worked `work`. Only `dt` says whether it is
+    /// too slow, but it is a whole number of refreshes: how much too slow is in `work`.
+    pub fn frame(&mut self, dt: f32, work: f32) {
         self.times.push(dt);
-        if self.done || self.times.len() < Self::FRAMES {
-            self.times.truncate(Self::FRAMES);
+        self.works.push(work);
+        if self.times.len() < Self::FRAMES {
             return;
         }
         // The median: a hiccup doesn't count.
-        self.times.sort_by(f32::total_cmp);
-        let time = self.times[Self::FRAMES / 2];
-        self.times.clear();
-        if time < Self::FAST || time < Self::SLOW && self.tried {
-            self.before = None;
-            return;
-        }
-        let aim = if time < Self::SLOW { Self::FAST } else { Self::SLOW };
-        match self.before {
-            // Fewer pixels didn't help: the screen itself is slow (low power mode), so go back.
-            Some((scale, last)) if last < 0.9 * MAX_DT && time > 0.9 * last => {
-                self.scale = scale;
-                self.before = None;
-                self.tried = true;
-                self.done = last >= Self::SLOW;
+        let [time, work] = [&mut self.times, &mut self.works].map(|list| {
+            list.sort_by(f32::total_cmp);
+            let median = list[Self::FRAMES / 2];
+            list.clear();
+            median
+        });
+        // The picture's side for `fps`. At least 1: the GPU isn't what is slow (low power mode).
+        let fits = |fps: f32| (Self::PART / fps / work.max(1e-4)).sqrt();
+
+        if let Some(scale) = self.before.take() {
+            if time > Self::FAST {
+                self.scale = scale; // it didn't help: a screen of 60 Hz
             }
-            _ => {
-                let scale = self.scale * (aim / time).sqrt().clamp(0.5, 0.85);
-                if aim == Self::FAST && scale < Self::LEAST_FAST {
-                    self.tried = true;
-                    self.before = None;
-                    return;
-                }
-                self.before = Some((self.scale, time));
+        } else if time > Self::SLOW {
+            self.scale = (self.scale * fits(60.0).clamp(0.5, 1.0)).max(Self::LEAST);
+        } else if time > Self::FAST && !self.tried {
+            self.tried = true;
+            let scale = self.scale * fits(120.0).min(1.0);
+            if scale >= Self::LEAST_FAST && scale < self.scale {
+                self.before = Some(self.scale);
                 self.scale = scale;
-                if self.scale < Self::LEAST {
-                    self.scale = Self::LEAST;
-                    self.done = true;
-                }
             }
         }
     }
@@ -178,10 +173,12 @@ mod tests {
     use super::*;
 
     /// Run on a device that takes `cost` seconds for all pixels, on a screen of `refresh`.
+    /// The browser takes 2 ms itself.
     fn settle(cost: f32, refresh: f32) -> f32 {
         let mut pace = Pace::new();
         for _ in 0..1000 {
-            pace.frame((cost * pace.scale * pace.scale / refresh).ceil() * refresh);
+            let work = cost * pace.scale * pace.scale;
+            pace.frame(((work + 0.002) / refresh).ceil() * refresh, work);
         }
         pace.scale
     }
@@ -213,21 +210,22 @@ mod tests {
     #[test]
     fn fast_devices_draw_all_pixels() {
         assert_eq!(settle(0.010, 1.0 / 60.0), 1.0);
-        assert_eq!(settle(0.008, 1.0 / 120.0), 1.0);
+        assert_eq!(settle(0.006, 1.0 / 120.0), 1.0);
     }
 
     #[test]
     fn a_little_smaller_reaches_120_fps_but_not_much_smaller() {
         let scale = settle(0.010, 1.0 / 120.0);
-        assert!((0.75..1.0).contains(&scale) && 0.010 * scale * scale <= 1.0 / 120.0, "{scale}");
-        assert_eq!(settle(0.016, 1.0 / 120.0), 1.0);
+        assert!((0.7..1.0).contains(&scale) && 0.010 * scale * scale <= 1.0 / 120.0, "{scale}");
+        assert_eq!(settle(0.013, 1.0 / 120.0), 1.0);
     }
 
     #[test]
     fn slow_devices_draw_fewer_and_reach_60_fps() {
-        for cost in [0.025, 0.05, 0.1] {
+        for cost in [0.016, 0.02, 0.025, 0.03, 0.04, 0.05, 0.1] {
             let scale = settle(cost, 1.0 / 60.0);
-            assert!(scale < 1.0 && cost * scale * scale <= 1.0 / 60.0, "{cost}: {scale}");
+            let sharpest = (0.0108 / cost).sqrt() - 0.01;
+            assert!((sharpest..1.0).contains(&scale) && cost * scale * scale <= 1.0 / 60.0, "{cost}: {scale}");
         }
     }
 
