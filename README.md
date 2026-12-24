@@ -9,7 +9,7 @@ the post.
 ```bash
 ./new.sh 7 "The prompt"     # days/07.wgsl, from the template days/00.wgsl
 cargo run -r -- 7           # shaders reload when you save them
-cargo run -r -- 7 --record  # out/07.mp4 for Instagram, and web/posters/07.jpg
+cargo run -r -- 7 --record  # out/07.mp4 for Instagram
 git push                    # live at https://<you>.github.io/genuary2027/07/
 ```
 
@@ -18,6 +18,8 @@ git push                    # live at https://<you>.github.io/genuary2027/07/
 
 ```wgsl
 // 07 · The prompt
+// A short description, for the page.
+
 use render;
 
 const LOOP: f32 = 8.0;   // seconds
@@ -118,13 +120,14 @@ fn paint() -> vec3f {
 ```
 
 - `SURFACE` is what the camera sees at this pixel: `colour` (how it really looks), `gloss`, `shadow`, `position`,
-  `distance`, `normal`, `ray`, `id` and `pixel`. `Visible` in `shaders/render.wgsl` says what they are.
+  `distance`, `normal`, `ray`, `id`, `screen` and `pixel`. `Visible` in `shaders/render.wgsl` says what they are.
 - **`surface_at(pixel)`** is the same for another pixel, to outline, blur or bend the picture:
   `surface_at(SURFACE.pixel + vec2f(4.0, 0.0)).colour`. It takes the nearest one.
 - What it draws gets anti-aliased.
 - **`tag(surface, 1.0)`** in `scene` gives a thing an `id`, to paint it by. The rest is 0, the
   lights and the sky are -1.
-- **`pixel`** is of a 1080 wide picture, also when the live one is smaller.
+- **`screen`** goes from -1 to 1, right and up, with 0 in the middle. **`pixel`** is the same place in a 1080 wide
+  picture, from the top left. Both stay the same when the live picture has fewer pixels.
 - **Glass** has its own normal, distance and id; what is behind it is in `gloss`.
 
 `shaders/paint.wgsl` has `natural`, `fogged`, `bands` and `halftone`.
@@ -163,9 +166,9 @@ Light is in closed form: no noise.
   white sheet of thickness `depth` lets half through.
 - **Glass** (`mat_glass`) refracts, reflects inside, and colours light by the distance it goes. To
   put something inside, cut room for it with `op_subtraction`.
-- **Anti-aliasing.** One ray per pixel, then 4 more in a fixed pattern where a pixel differs from
-  its neighbours, whatever the edge is: an outline, a pattern, a shadow, something behind glass.
-  So a day with fine detail everywhere is slower. Live and in recordings alike.
+- **Anti-aliasing.** One ray per pixel, and at the end a filter along every edge, whatever it is: an
+  outline, a pattern, a shadow, something behind glass. Live and in recordings alike. It can't repair what is
+  finer than a pixel.
 - **Lights** are any shape: `lights(p, i, ...)` gives light 0, 1, ... up to `LIGHTS`, or none if that is
   0. `colour` is how bright it looks. It lights things as a ball of radius `size` would, from its
   nearest point. A shape with arms, like a star, can leave a faint line where the nearest arm changes.
@@ -185,11 +188,12 @@ are within about 0.06 (of 1) of a random walk of light, thin sheets within about
 | `0` | Start again |
 | `M` | Sound on or off |
 | `N` | New seed (shown in the title; on the web it goes in the address, `?seed=`) |
-| `S` | Save a PNG of the artboard at full size in `out/` (native) |
+| `S` | Make this picture the poster: `web/posters/07.jpg` (native) |
 | `O` | Dim what Instagram's 3:4 profile grid crops away |
 | Mouse, finger | `FRAME.pointer`, `FRAME.down` while pressed, and `FRAME.clicks` |
 
-`--record [seconds]` records one loop (`const LOOP`) at exactly 60 fps, without a
+`--record [seconds]` records one loop (`const LOOP`), after one that isn't recorded, so the end runs into the
+start if what happens follows `phase(FRAME.time)`. At exactly 60 fps, without a
 window, as H.264 (with AAC sound) for Instagram. `--blur 8` adds up 8 sub-frames per frame across a 180° shutter: motion blur.
 `--seed N` picks the variant. Needs `ffmpeg` (`brew install ffmpeg`).
 
@@ -200,7 +204,8 @@ window, as H.264 (with AAC sound) for Instagram. `--blur 8` adds up 8 sub-frames
 ```
 
 `/` is the gallery (newest first, with the posters), `/07/` is day 7: the picture on a white
-page, and beside it (below it on a phone) its title, a home icon to the gallery, `<` and `>` to the days
+page, and beside it (below it on a phone) its title and description (the first two lines
+of the shader), a home icon to the gallery, `<` and `>` to the days
 before and after, and an icon for the sound, which starts at the first click on the picture. Pushing to `main`
 deploys to GitHub Pages (Settings → Pages → Source: GitHub Actions). WebGPU runs in Chrome,
 Edge, Safari on macOS and iOS 26+, and Chrome on Android 12+; elsewhere the page shows the

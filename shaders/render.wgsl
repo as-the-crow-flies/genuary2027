@@ -67,7 +67,8 @@ struct Surface {
 
 // What the camera sees of it.
 struct Visible {
-    pixel: vec2f,   // where in the picture, of 1080 x 1080, from the top left
+    screen: vec2f,  // where in the picture: -1 to 1, right and up
+    pixel: vec2f,   // the same, of 1080 x 1080, from the top left
     position: vec3f,
     distance: f32,  // from the camera; FAR for the sky
     normal: vec3f,
@@ -575,6 +576,7 @@ fn ray_at(position: vec2f) -> vec3f {
 // What is at a pixel of the picture.
 fn look(position: vec2f, air: Air) -> Visible {
     var s = trace(camera().eye, ray_at(position), air);
+    s.screen = centred(position);
     s.pixel = on_paper(position);
     return s;
 }
@@ -693,7 +695,7 @@ fn surface_at(pixel: vec2f) -> Visible {
     let long = length(shape.xyz);
     let middle = vec2f(at) + 0.5;
     let ray = ray_at(middle);
-    return Visible(on_paper(middle), camera().eye + far * ray, far, shape.xyz / long, ray, round(long) - 2.0,
+    return Visible(centred(middle), on_paper(middle), camera().eye + far * ray, far, shape.xyz / long, ray, round(long) - 2.0,
         colour.rgb, gloss.rgb, colour.a);
 }
 
@@ -703,45 +705,4 @@ fn paint_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     _ = tiles;
     SURFACE = surface_at(on_paper(position.xy));
     return vec4f(paint(), 1.0);
-}
-
-// ---- Fourth pass: more rays where a pixel differs from its neighbours ----
-
-const RAYS = 5;        // for a pixel on an edge, the first one included
-const CONTRAST = 0.05; // what counts as an edge, of 1
-
-@group(0) @binding(6) var painted: texture_2d<f32>;
-
-// Whatever makes the edge: an outline, a pattern, a shadow, something behind glass. The rays are
-// the same every frame, so nothing shimmers. They are averaged after `paint`, as a mix of
-// surfaces would be of nothing that exists.
-@fragment
-fn smooth_pass(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    _ = &SCENE_STATE;
-    _ = colours; // bound, also when `paint` only looks at its own pixel
-    _ = glosses;
-    _ = shapes;
-    let pixel = vec2i(position.xy);
-    var sum = textureLoad(painted, pixel, 0).rgb;
-    // Next to an edge, a pixel isn't halfway between those on either side. In a smooth ramp it is.
-    let middle = sqrt(sum);
-    var jump = vec3f(0.0);
-    for (var i = 0; i < 4; i++) {
-        let side = vec2i(i % 3, i / 3) - 1;
-        let a = sqrt(textureLoad(painted, within(pixel + side), 0).rgb);
-        let b = sqrt(textureLoad(painted, within(pixel - side), 0).rgb);
-        jump = max(jump, abs(a + b - 2.0 * middle));
-    }
-    if (any(jump >= vec3f(CONTRAST))) {
-        let air = air_at(position.xy);
-        for (var i = 1; i < RAYS; i++) {
-            // Spread evenly over the pixel; the first went through the middle.
-            // http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/
-            let point = position.xy + fract(0.5 + f32(i) * vec2f(0.7548777, 0.5698403)) - 0.5;
-            SURFACE = look(point, air);
-            sum += paint();
-        }
-        sum /= f32(RAYS);
-    }
-    return vec4f(sum, 1.0);
 }

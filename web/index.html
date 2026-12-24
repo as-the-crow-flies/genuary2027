@@ -26,6 +26,7 @@
         #label svg { display: block; width: 1.1rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
         #label nav a:not([href]) { opacity: 0.25; text-decoration: none; }
         #label p { font-size: 0.9rem; color: #666; }
+        #label p:empty { display: none; }
         /* On a phone held upright: the label is below. */
         @media (max-aspect-ratio: 1/1) {
             #day { --side: min(100vw - 2 * var(--gap), 100dvh - 2 * var(--gap) - 9rem);
@@ -51,7 +52,8 @@
         <img id="poster" class="picture" alt="" hidden />
         <div id="label">
             <h1 id="title"></h1>
-            <p id="fallback" hidden>This browser can't run it live: it needs WebGPU. Try Safari on iOS 26 or later, or Chrome.</p>
+            <p id="about"></p>
+            <p id="fallback" hidden>To view the interactive version, please use a browser with WebGPU support.</p>
             <nav>
                 <a href="./" aria-label="Home" title="Home">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8 8 2l6.5 6M3.5 6.5V14h9V6.5" /></svg>
@@ -78,7 +80,7 @@
     </main>
     <pre id="message" hidden></pre>
     <script type="module">
-        // `days.json`: [{ "name": "07", "title": "...", "sound": true }], written by web/build.sh.
+        // `days.json`: [{ "name": "07", "title": "...", "about": "...", "sound": true }], written by web/build.sh.
         const days = await (await fetch("days.json")).json();
         const params = new URLSearchParams(location.search);
         // /genuary2027/07/ or ?day=07 (or ?day=7).
@@ -101,6 +103,7 @@
             const title = days[index]?.title ?? name;
             document.title = `${title} · genuary 2027`;
             $("title").textContent = title;
+            $("about").textContent = days[index]?.about ?? "";
             for (const [id, day] of [["previous", days[index - 1]], ["next", days[index + 1]]]) {
                 if (index >= 0 && day) $(id).href = `${day.name}/`;
             }

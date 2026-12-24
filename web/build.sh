@@ -11,16 +11,17 @@ cp web/index.html dist/
 mkdir -p dist/posters
 cp web/posters/*.jpg dist/posters/ 2>/dev/null || true
 
-# Every day: a page of its own, and an entry in the list. Its title is the
-# first line of its shader.
+# Every day: a page of its own, and an entry in the list. The first line of its
+# shader is the title; the second, if that is a comment too, says what it is.
 json="["
 for file in days/*.wgsl; do
     name=$(basename "$file" .wgsl)
     mkdir -p "dist/$name"
     sed 's#<base href="./" />#<base href="../" />#' web/index.html > "dist/$name/index.html"
-    title=$(head -n 1 "$file" | sed 's#^// *##; s/"/\\"/g')
+    title=$(sed -n '1s#^// *##p' "$file" | sed 's/"/\\"/g')
+    about=$(sed -n '2s#^// *##p' "$file" | sed 's/"/\\"/g')
     grep -q "^fn sound(" "$file" && sound=true || sound=false
-    json="$json{\"name\":\"$name\",\"title\":\"$title\",\"sound\":$sound},"
+    json="$json{\"name\":\"$name\",\"title\":\"$title\",\"about\":\"$about\",\"sound\":$sound},"
 done
 echo "${json%,}]" > dist/days.json
 echo "dist/ is ready: python3 -m http.server 8123 -d dist"

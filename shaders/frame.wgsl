@@ -33,3 +33,9 @@ fn phase(time: f32) -> f32 {
 fn turn(time: f32) -> f32 {
     return 6.28318530718 * phase(time);
 }
+
+// For random numbers from the time: `random(time_seed(FRAME.time))`, or `random2` and so on. Another one every
+// millisecond, and the same in every loop.
+fn time_seed(time: f32) -> u32 {
+    return u32(round(1000.0 * LOOP * phase(time))) % u32(round(1000.0 * LOOP));
+}

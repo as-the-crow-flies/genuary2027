@@ -40,13 +40,19 @@ pub struct Record {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { seed: 1, record: None }
+        Self {
+            seed: 1,
+            record: None,
+        }
     }
 }
 
 impl Default for Record {
     fn default() -> Self {
-        Self { seconds: None, blur: 1 }
+        Self {
+            seconds: None,
+            blur: 1,
+        }
     }
 }
 
@@ -147,10 +153,12 @@ impl ApplicationHandler for App {
         };
 
         #[allow(unused_mut)]
-        let mut attributes = Window::default_attributes().with_title(format!("genuary {}", self.day));
+        let mut attributes =
+            Window::default_attributes().with_title(format!("genuary {}", self.day));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            attributes = attributes.with_inner_size(winit::dpi::LogicalSize::new(800, 800 * SIZE[1] / SIZE[0]));
+            attributes = attributes
+                .with_inner_size(winit::dpi::LogicalSize::new(800, 800 * SIZE[1] / SIZE[0]));
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -244,7 +252,10 @@ impl ApplicationHandler for App {
             } => state.press(button == ElementState::Pressed),
             WindowEvent::Touch(touch) => {
                 state.point(touch.location);
-                state.press(matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved));
+                state.press(matches!(
+                    touch.phase,
+                    TouchPhase::Started | TouchPhase::Moved
+                ));
             }
             WindowEvent::KeyboardInput {
                 event:
@@ -282,13 +293,18 @@ impl State {
             }
             KeyCode::KeyM => self.speaker.toggle(),
             KeyCode::KeyN => {
-                self.frame.seed = self.frame.seed.wrapping_mul(747796405).wrapping_add(2891336453) >> 12;
+                self.frame.seed = self
+                    .frame
+                    .seed
+                    .wrapping_mul(747796405)
+                    .wrapping_add(2891336453)
+                    >> 12;
                 #[cfg(target_arch = "wasm32")]
                 crate::web::show_seed(self.frame.seed);
             }
             KeyCode::KeyO => self.overlay = !self.overlay,
             #[cfg(not(target_arch = "wasm32"))]
-            KeyCode::KeyS => self.save_still(),
+            KeyCode::KeyS => self.save_poster(),
             #[cfg(not(target_arch = "wasm32"))]
             KeyCode::Escape => event_loop.exit(),
             _ => {}
@@ -328,7 +344,10 @@ impl State {
             return;
         }
         let play = self.speaker.player();
-        self.scene.listen(&self.gpu, &self.frame, block, move |samples| play(next, samples));
+        self.scene
+            .listen(&self.gpu, &self.frame, block, move |samples| {
+                play(next, samples)
+            });
     }
 
     /// Draw the next frame, as much later as the last one took, unless paused. Returns whether
@@ -347,12 +366,17 @@ impl State {
         let Some(mut dt) = self.clock.tick() else {
             return true;
         };
-        self.pace.frame(dt, f32::from_bits(self.work.load(Ordering::Relaxed)));
+        self.pace
+            .frame(dt, f32::from_bits(self.work.load(Ordering::Relaxed)));
         self.fit();
         if let Some(playing) = self.playing {
             dt = playing.drift(self.speaker.now(), self.frame.time, dt);
         }
-        self.frame.time = if self.index == 0 { 0.0 } else { self.frame.time + dt };
+        self.frame.time = if self.index == 0 {
+            0.0
+        } else {
+            self.frame.time + dt
+        };
         self.scene.draw(&self.gpu, &self.frame, &self.artboard);
         self.index += 1;
 
@@ -360,8 +384,10 @@ impl State {
         if self.index % 15 == 0 {
             let Frame { time, seed, .. } = self.frame;
             let ms = 1000.0 * dt;
-            self.window
-                .set_title(&format!("genuary {} · {time:.1} s · {ms:.0} ms · seed {seed}", self.native.day));
+            self.window.set_title(&format!(
+                "genuary {} · {time:.1} s · {ms:.0} ms · seed {seed}",
+                self.native.day
+            ));
         }
         true
     }
@@ -384,7 +410,8 @@ impl State {
     /// Show the artboard. Returns whether to keep redrawing.
     fn present(&mut self) -> bool {
         let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.gpu.device, &self.config);
                 return true;
@@ -400,7 +427,8 @@ impl State {
             noise: self.index,
             ..Default::default()
         };
-        self.finish.draw(&self.gpu, Out::Screen, &self.artboard, &view, params);
+        self.finish
+            .draw(&self.gpu, Out::Screen, &self.artboard, &view, params);
         self.busy.store(true, Ordering::Relaxed);
         let (busy, work, start) = (self.busy.clone(), self.work.clone(), Instant::now());
         self.gpu.queue.on_submitted_work_done(move || {
@@ -412,11 +440,10 @@ impl State {
         true
     }
 
-    /// `S`: a PNG of the artboard, in `out/`.
+    /// `S`: this picture, at full size, as the poster for the gallery and for browsers without WebGPU.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_still(&mut self) {
-        let Frame { time, seed, .. } = self.frame;
-        let path = format!("out/{}-seed{seed}-{time:.2}s.png", self.native.day);
+    fn save_poster(&mut self) {
+        let path = format!("web/posters/{}.jpg", self.native.day);
         let scale = SIZE[0] as f32 / self.frame.size[0];
         let frame = Frame {
             size: SIZE.map(|side| side as f32),
@@ -425,7 +452,8 @@ impl State {
         };
         self.scene.resize(&self.gpu, SIZE);
         let pixels = crate::record::Stills::new(&self.gpu).render(&self.gpu, &self.scene, frame, 1);
-        self.scene.resize(&self.gpu, self.frame.size.map(|side| side as u32));
+        self.scene
+            .resize(&self.gpu, self.frame.size.map(|side| side as u32));
         crate::record::save_still(path.as_ref(), &pixels);
     }
 
@@ -439,7 +467,10 @@ impl State {
         }
         self.native.watch = watch;
 
-        let scope = self.gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = self
+            .gpu
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
         let size = self.frame.size.map(|side| side as u32);
         let scene = Scene::new(&self.gpu, &self.native.day, size);
         match (scene, pollster::block_on(scope.pop())) {

@@ -56,7 +56,6 @@ pub struct Scene {
     measure_group: wgpu::BindGroup,
     look: wgpu::RenderPipeline,
     paint: wgpu::RenderPipeline,
-    smooth: wgpu::RenderPipeline,
     pictures: Pictures,
     frame: wgpu::Buffer,
     /// When the day has a `fn sound`.
@@ -79,7 +78,6 @@ impl Scene {
         let measure = gpu.pipeline(&module, "air_pass", &[FORMAT], None);
         let look = gpu.pipeline(&module, "look_pass", &[FORMAT; 3], None);
         let paint = gpu.pipeline(&module, "paint_pass", &[FORMAT], None);
-        let smooth = gpu.pipeline(&module, "smooth_pass", &[FORMAT], None);
         let frame = gpu.uniform(size_of::<Frame>());
         let state = gpu.buffer(STATE, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let next_state = gpu.buffer(STATE, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
@@ -90,7 +88,7 @@ impl Scene {
         let both = [&frame, &state].map(|buffer| buffer.as_entire_binding());
         let measure_group = gpu.bind(&measure.get_bind_group_layout(0), &both);
         let sound = sounds.then(|| Sound::new(gpu, &module, &both));
-        let pictures = Pictures::new(gpu, size, &both, [&look, &paint, &smooth]);
+        let pictures = Pictures::new(gpu, size, &both, [&look, &paint]);
         Ok(Self {
             update,
             update_group,
@@ -101,7 +99,6 @@ impl Scene {
             measure_group,
             look,
             paint,
-            smooth,
             pictures,
             frame,
             sound,
@@ -112,7 +109,7 @@ impl Scene {
     /// Draw at another size from now on.
     pub fn resize(&mut self, gpu: &Gpu, size: [u32; 2]) {
         let both = [&self.frame, &self.state].map(|buffer| buffer.as_entire_binding());
-        self.pictures = Pictures::new(gpu, size, &both, [&self.look, &self.paint, &self.smooth]);
+        self.pictures = Pictures::new(gpu, size, &both, [&self.look, &self.paint]);
     }
 
     pub fn has_sound(&self) -> bool {
@@ -137,11 +134,10 @@ impl Scene {
         }
         compute(&mut encoder, &self.update, &self.update_group);
         encoder.copy_buffer_to_buffer(&self.next_state, 0, &self.state, 0, STATE);
-        let Pictures { air, stored, painted, look_group, paint_group, smooth_group } = &self.pictures;
+        let Pictures { air, stored, look_group, paint_group } = &self.pictures;
         draw(&mut encoder, &[air], &self.measure, &self.measure_group, false);
         draw(&mut encoder, &stored.each_ref(), &self.look, look_group, false);
-        draw(&mut encoder, &[painted], &self.paint, paint_group, false);
-        draw(&mut encoder, &[target], &self.smooth, smooth_group, false);
+        draw(&mut encoder, &[target], &self.paint, paint_group, false);
         gpu.queue.submit([encoder.finish()]);
     }
 }
@@ -158,26 +154,21 @@ struct Pictures {
     air: wgpu::TextureView,
     /// What the camera sees: `Stored` in `shaders/render.wgsl`.
     stored: [wgpu::TextureView; 3],
-    painted: wgpu::TextureView,
     look_group: wgpu::BindGroup,
     paint_group: wgpu::BindGroup,
-    smooth_group: wgpu::BindGroup,
 }
 
 impl Pictures {
     /// `both`: the frame and the state, bindings 0 and 1.
-    fn new(gpu: &Gpu, size: [u32; 2], both: &[wgpu::BindingResource], [look, paint, smooth]: [&wgpu::RenderPipeline; 3]) -> Self {
+    fn new(gpu: &Gpu, size: [u32; 2], both: &[wgpu::BindingResource], [look, paint]: [&wgpu::RenderPipeline; 2]) -> Self {
         let air = gpu.artboard(size.map(|side| side.div_ceil(TILE)));
         let stored = [(); 3].map(|_| gpu.artboard(size));
-        let painted = gpu.artboard(size);
         let mut all = both.to_vec();
         all.push(wgpu::BindingResource::TextureView(&air));
         let look_group = gpu.bind(&look.get_bind_group_layout(0), &all);
         all.extend(stored.iter().map(wgpu::BindingResource::TextureView));
         let paint_group = gpu.bind(&paint.get_bind_group_layout(0), &all);
-        all.push(wgpu::BindingResource::TextureView(&painted));
-        let smooth_group = gpu.bind(&smooth.get_bind_group_layout(0), &all);
-        Self { air, stored, painted, look_group, paint_group, smooth_group }
+        Self { air, stored, look_group, paint_group }
     }
 }
 

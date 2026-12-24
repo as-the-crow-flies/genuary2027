@@ -18,8 +18,7 @@ fn bands(light: vec3f, steps: f32) -> vec3f {
 }
 
 // Dots in a grid at 45 degrees, `size` apart: 1 in a dot, 0 beside it. `amount` is how much they
-// cover, 0 to 1. `p` is the `pixel` of a surface. Every dot is an edge that asks for more rays, so small
-// dots everywhere make a day 3 to 4 times slower.
+// cover, 0 to 1. `p` is the `pixel` of a surface.
 fn halftone(p: vec2f, size: f32, amount: f32) -> f32 {
     let q = rotate(p, 0.7853982) / size;
     let radius = 0.72 * sqrt(clamp(amount, 0.0, 1.0));

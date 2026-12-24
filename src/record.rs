@@ -14,21 +14,27 @@ use crate::sound::{Listen, RATE};
 /// With `--blur`, the sub-frames span this much of a frame (180°, as on a film camera).
 const SHUTTER: f32 = 0.5;
 
-/// Record `day` to `out/07.mp4`, each frame exactly `1 / FPS` after the last, and the middle
-/// one as the poster for the gallery and for browsers without WebGPU.
+/// Record `day` to `out/07.mp4`, each frame exactly `1 / FPS` after the last. One loop
+/// goes before it, so that it starts with what the end leaves behind.
 pub fn record(gpu: &Gpu, day: &str, seed: u32, record: &Record) {
-    let scene = Scene::new(gpu, day, SIZE).unwrap_or_else(|error| panic!("{error}"));
+    let small = [16; 2]; // nobody sees the first loop
+    let mut scene = Scene::new(gpu, day, small).unwrap_or_else(|error| panic!("{error}"));
+    let start = (scene.seconds * FPS).round() as u32;
+    let unseen = gpu.artboard(small);
+    for index in 0..start {
+        let time = index as f32 / FPS;
+        scene.draw(gpu, &Frame { time, ..Frame::new(seed, small) }, &unseen);
+    }
+    scene.resize(gpu, SIZE);
+
     let stills = Stills::new(gpu);
     let mut video = Video::new(format!("out/{day}.mp4").as_ref(), FPS);
     let frames = (record.seconds.unwrap_or(scene.seconds) * FPS).round() as u32;
-    for index in 0..frames {
+    for index in start..start + frames {
         let time = index as f32 / FPS;
         let pixels = stills.render(gpu, &scene, Frame { time, ..Frame::new(seed, SIZE) }, record.blur.max(1));
         // After the picture: what that added to the scene can be heard from here on.
         video.sound.extend(hear(gpu, &scene, seed, index));
-        if index == frames / 2 {
-            save_still(format!("web/posters/{day}.jpg").as_ref(), &pixels);
-        }
         video.push(&pixels);
     }
     video.finish();

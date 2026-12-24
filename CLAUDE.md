@@ -30,13 +30,16 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   `LIGHTS`, `SHADOWS`, `SceneState`, `update_scene`, `camera`, `sun`, `sky`, `scene`, `lights`,
   `paint`. It is only validated through a day.
 - `src/scene.rs` reads the line `const LOOP: f32 = 8.0;` as text, for the length of a recording.
-- The first line of a day, `// 07 · Title`, is its title in the gallery.
-- Anti-aliasing is in `smooth_pass` in `shaders/render.wgsl`: more rays where the
-  painted picture has an edge. No jitter between frames (it shimmers) and no coverage from distances (it
-  only knows outlines): both were tried.
-- Four passes: `air_pass` finds, for tiles of 8 x 8 pixels, how far there is only air, also from there to the sun
-  (`Air`: a shadow ray stops where nothing can be in its way, which halved their steps); `look_pass` starts there and stores what a pixel sees (`Visible`), `paint_pass` paints it, `smooth_pass` looks and paints
-  again at edges. `paint` reads `SURFACE`, or any pixel with `surface_at`.
+- A recording runs from `LOOP` to twice that, after a loop of 16 x 16 pixels for the state. So for a loop, what
+  a day adds to its state follows `phase`, and its random numbers from the time come from `time_seed`.
+- The first line of a day, `// 07 · Title`, is its title in the gallery. The second, if that is a comment
+  too, is the description beside the picture.
+- One ray per pixel. Anti-aliasing is `smoothed` in `shaders/finish.wgsl`: a filter along the edges of the finished
+  picture. More rays at edges were sharper, but made a striped day twice as slow. No jitter between frames (it
+  shimmers) and no coverage from distances (it only knows outlines): both were tried.
+- Three passes: `air_pass` finds, for tiles of 8 x 8 pixels, how far there is only air, also from there to the sun
+  (`Air`: a shadow ray stops where nothing can be in its way, which halved their steps); `look_pass` starts there and stores what a pixel sees (`Visible`), `paint_pass` paints it.
+  `paint` reads `SURFACE`, or any pixel with `surface_at`.
 - Phones are short of memory bandwidth, so store little: three textures, 24 bytes per pixel. What follows from
   the pixel (`ray`, `position`) is worked out again. The distance is in two parts, as 16 bits are too coarse.
 - `air_pass` trusts only half of a distance: `scene` often promises more air than there is, and then the tiles
@@ -47,7 +50,7 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
 - No `lto`: speed of building goes before the size of the .wasm.
 - `Surface` is what `scene` returns, and is copied at every step: nothing for `paint` goes in there.
 - What a day reads besides its arguments is global and in capitals, so it isn't taken for a local: `FRAME`,
-  `SCENE_STATE`, `SURFACE`. `painted`, `ahead` and the stored textures are for the kit only.
+  `SCENE_STATE`, `SURFACE`. `ahead` and the stored textures are for the kit only.
 - The state is only changed by returning the next one. `update_pass` writes `state_next`, which is copied to
   `SCENE_STATE`. Every pass binds that, used or not (`_ = &SCENE_STATE`).
 - Don't hand a state with an array to `scene` as an argument: it is copied at every step, and was 60% slower.
@@ -61,13 +64,11 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   jumps in the middle of a ring.
 - `lights` gives one light: an array of them all, at every step, is slower.
 - `natural` must keep giving the physical picture: compare day 00 before and after.
-- An edge is where a pixel isn't halfway between its neighbours (`smooth_pass`). Contrast alone also takes steep
-  ramps for edges, and each costs four more rays.
 - `Pace` takes from the time between frames whether it is too slow, and from the GPU's own time how much: the first
   is a whole number of refreshes, so on its own it got phones stuck at 30 fps.
 - `SHADOWS = false` skips the marches to the sun and lights, but not those of translucent things: they are the material.
 - `random` in `scene` is rolled at every step: keep the number in the state.
-- Dense patterns are slow: each dot is an edge that asks for more rays.
+- The filter can't repair a pattern finer than a pixel: `paint` has to fade that itself.
 - `shaders/sound.wgsl` assumes nothing about what drives a sound: clicks, strings and scales are the
   day's own. It keeps nothing from sample to sample.
 - One time for picture and sound: `Together` in `src/clock.rs` never makes sound beyond the next picture, or
@@ -85,5 +86,5 @@ on the web (the live link, which should run on phones). Rust + wgpu. See README.
   in a page. Chrome doesn't show either, so test the web in Safari too.
 - WGSL has many reserved words (`target` among them): build.rs reports them at the file and line.
 - Comments say why, and what a value means. Keep them short.
-- Test natively with `--record 0.1`: it is headless, so no window gets in the way (also writes the middle frame to `web/posters/`), and on
+- Test natively with `--record 0.1`: it is headless, so no window gets in the way, and on
   the web with `./web/build.sh` and a browser with WebGPU.
